@@ -1,0 +1,320 @@
+import 'dart:convert';
+
+import 'package:sqflite/sqflite.dart';
+
+import '../models/inventory_item.dart';
+import '../models/recipe.dart';
+import '../models/scan_session.dart';
+import '../models/shopping_list_item.dart';
+
+/// Base de datos local (SQLite vía sqflite).
+class InventoryDb {
+  InventoryDb._(this._db);
+
+  final Database _db;
+
+  static const int schemaVersion = 4;
+
+  /// Abre (o crea) la base. En tests se pasa una [factory] en memoria.
+  static Future<InventoryDb> open({
+    required String path,
+    DatabaseFactory? factory,
+  }) async {
+    final db = await (factory ?? databaseFactory).openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: schemaVersion,
+        onConfigure: (db) async {
+          await db.execute('PRAGMA foreign_keys = ON');
+        },
+        onCreate: (db, _) async => _crearEsquema(db),
+        onUpgrade: (db, antigua, _) async {
+          // v2: marca y detalle del producto (lo que se lee del envase).
+          if (antigua < 2) {
+            await db.execute('ALTER TABLE inventory ADD COLUMN brand TEXT');
+            await db.execute('ALTER TABLE inventory ADD COLUMN detail TEXT');
+          }
+          // v3: el producto fue editado a mano (sus datos mandan sobre el escaneo).
+          if (antigua < 3) {
+            await db.execute('ALTER TABLE inventory ADD COLUMN manual_edit INTEGER NOT NULL DEFAULT 0');
+          }
+          // v4: recetas guardadas en el móvil.
+          if (antigua < 4) {
+            await _crearTablaRecetas(db);
+          }
+        },
+      ),
+    );
+    return InventoryDb._(db);
+  }
+
+  Future<void> close() => _db.close();
+
+  /// Guarda una receta (crea o reemplaza por id).
+  Future<void> saveRecipe(Recipe receta) async {
+    await _db.insert(
+      'recipes',
+      {
+        'id': receta.id,
+        'titulo': receta.titulo,
+        'comensales': receta.comensales,
+        'origen': receta.origen,
+        'json': jsonEncode(receta.toJson()),
+        'created_at': receta.createdAt,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Recetas guardadas, las más recientes primero.
+  Future<List<Recipe>> listRecipes() async {
+    final rows = await _db.query('recipes', orderBy: 'created_at DESC');
+    return rows.map(_recetaDeFila).toList();
+  }
+
+  Future<Recipe?> findRecipe(String id) async {
+    final rows = await _db.query('recipes', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    return _recetaDeFila(rows.first);
+  }
+
+  Future<void> deleteRecipe(String id) async {
+    await _db.delete('recipes', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Recipe _recetaDeFila(Map<String, Object?> row) =>
+      Recipe.fromJson((jsonDecode(row['json']! as String) as Map).cast<String, Object?>());
+
+  static Future<void> _crearTablaRecetas(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS recipes (
+        id TEXT PRIMARY KEY,
+        titulo TEXT NOT NULL,
+        comensales INTEGER NOT NULL,
+        origen TEXT NOT NULL,
+        json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS recipes_created ON recipes(created_at)');
+  }
+
+  /// Inserta un producto. Falla si ya existe otro con la misma `key`.
+  Future<void> insertInventoryItem(InventoryItem item) async {
+    await _db.insert('inventory', item.toRow(), conflictAlgorithm: ConflictAlgorithm.abort);
+  }
+
+  /// Crea o actualiza un producto por su `key`, dentro de una transacción.
+  /// Si ya existe, se actualizan los campos que vienen del escaneo; `id` y `isStaple` se conservan.
+  Future<void> upsertInventoryItem(InventoryItem item) async {
+    await _db.transaction((txn) async {
+      final rows = await txn.query('inventory', where: 'key = ?', whereArgs: [item.key], limit: 1);
+      if (rows.isEmpty) {
+        await txn.insert('inventory', item.toRow(), conflictAlgorithm: ConflictAlgorithm.abort);
+        return;
+      }
+      final actual = InventoryItem.fromRow(rows.first);
+      // Si el usuario editó el producto a mano, sus datos mandan sobre el escaneo.
+      // El escaneo sigue actualizando el stock y la fecha de visto.
+      final manual = actual.manualEdit;
+      final actualizado = InventoryItem(
+        id: actual.id,
+        key: actual.key,
+        displayName: manual ? actual.displayName : item.displayName,
+        category: manual ? actual.category : item.category,
+        location: item.location,
+        quantity: manual ? actual.quantity : item.quantity,
+        unit: manual ? actual.unit : item.unit,
+        brand: manual ? actual.brand : (item.brand ?? actual.brand),
+        detail: manual ? actual.detail : (item.detail ?? actual.detail),
+        stock: item.stock,
+        isStaple: actual.isStaple,
+        minStock: actual.minStock,
+        lastSeenAt: item.lastSeenAt,
+        lastScanId: item.lastScanId,
+        expiresAt: actual.expiresAt,
+        source: actual.source,
+        updatedAt: item.updatedAt,
+        manualEdit: manual,
+      );
+      await txn.update('inventory', actualizado.toRow(), where: 'id = ?', whereArgs: [actual.id]);
+    });
+  }
+
+  /// Guarda una edición hecha a mano. Marca el producto como editado para que
+  /// los escaneos posteriores no sobrescriban sus datos.
+  Future<void> updateInventoryManual(InventoryItem item) async {
+    await _db.update(
+      'inventory',
+      {
+        ...item.toRow(),
+        'manual_edit': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
+  }
+
+  /// Todos los productos, o solo los de una ubicación.
+  Future<List<InventoryItem>> listInventory({String? location}) async {
+    final rows = await _db.query(
+      'inventory',
+      where: location == null ? null : 'location = ?',
+      whereArgs: location == null ? null : [location],
+      orderBy: 'category, display_name',
+    );
+    return rows.map(InventoryItem.fromRow).toList();
+  }
+
+  Future<void> saveScan(ScanSession scan) async {
+    await _db.insert('scans', scan.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<ScanSession?> findScan(String id) async {
+    final rows = await _db.query('scans', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    return ScanSession.fromRow(rows.first);
+  }
+
+  /// El escaneo más reciente que sigue pendiente de revisión, si lo hay.
+  Future<ScanSession?> latestPendingScan() async {
+    final rows = await _db.query(
+      'scans',
+      where: 'status = ?',
+      whereArgs: ['revision'],
+      orderBy: 'created_at DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return ScanSession.fromRow(rows.first);
+  }
+
+  /// Quita un producto de la nevera. La lista de la compra no se toca.
+  Future<void> deleteInventory(String id) async {
+    await _db.delete('inventory', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// Productos con ese nombre, tengan o no marca o descripción.
+  Future<List<InventoryItem>> findInventoryByNameKey(String nameKey) async {
+    final rows = await _db.query(
+      'inventory',
+      where: 'key = ? OR key LIKE ?',
+      whereArgs: [nameKey, '$nameKey|%'],
+    );
+    return rows.map(InventoryItem.fromRow).toList();
+  }
+
+  /// Lista de la compra: todos los productos (marcados y sin marcar), más recientes primero.
+  Future<List<ShoppingListItem>> listShopping() async {
+    final rows = await _db.query('shopping', orderBy: 'checked, created_at DESC');
+    return rows.map(ShoppingListItem.fromRow).toList();
+  }
+
+  Future<void> insertShopping(ShoppingListItem item) async {
+    await _db.insert('shopping', item.toRow(), conflictAlgorithm: ConflictAlgorithm.abort);
+  }
+
+  Future<void> updateShopping(ShoppingListItem item) async {
+    await _db.update('shopping', item.toRow(), where: 'id = ?', whereArgs: [item.id]);
+  }
+
+  Future<void> deleteShopping(String id) async {
+    await _db.delete('shopping', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> deleteCheckedShopping() async {
+    await _db.delete('shopping', where: 'checked = 1');
+  }
+
+  /// Cambia el nivel de stock de un producto por su clave. Devuelve false si no existe.
+  Future<bool> setInventoryStock(String key, String stock, {required String ahoraIso}) async {
+    final n = await _db.update(
+      'inventory',
+      {'stock': stock, 'updated_at': ahoraIso},
+      where: 'key = ?',
+      whereArgs: [key],
+    );
+    return n > 0;
+  }
+
+  Future<InventoryItem?> findInventoryByKey(String key) async {
+    final rows = await _db.query('inventory', where: 'key = ?', whereArgs: [key], limit: 1);
+    if (rows.isEmpty) return null;
+    return InventoryItem.fromRow(rows.first);
+  }
+
+  Future<List<String>> tablas() async {
+    final rows = await _db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    return rows.map((r) => r['name']! as String).toList();
+  }
+
+  static Future<void> _crearEsquema(Database db) async {
+    await db.execute('''
+      CREATE TABLE inventory (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        location TEXT NOT NULL,
+        quantity INTEGER,
+        unit TEXT,
+        brand TEXT,
+        detail TEXT,
+        manual_edit INTEGER NOT NULL DEFAULT 0,
+        stock TEXT NOT NULL,
+        is_staple INTEGER NOT NULL DEFAULT 0,
+        min_stock TEXT NOT NULL DEFAULT 'bajo',
+        last_seen_at TEXT NOT NULL,
+        last_scan_id TEXT,
+        expires_at TEXT,
+        source TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX inventory_category ON inventory(category)');
+    await db.execute('CREATE INDEX inventory_stock ON inventory(stock)');
+    await db.execute('CREATE INDEX inventory_location ON inventory(location)');
+
+    await db.execute('''
+      CREATE TABLE shopping (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        reason TEXT NOT NULL,
+        checked INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        checked_at TEXT
+      )
+    ''');
+    await db.execute('CREATE INDEX shopping_key ON shopping(key)');
+    await db.execute('CREATE INDEX shopping_checked ON shopping(checked)');
+
+    await db.execute('''
+      CREATE TABLE scans (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        location TEXT NOT NULL,
+        photo_count INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        detected_json TEXT NOT NULL DEFAULT '[]',
+        accepted_json TEXT NOT NULL DEFAULT '[]',
+        errors_json TEXT NOT NULL DEFAULT '[]'
+      )
+    ''');
+    await db.execute('CREATE INDEX scans_created ON scans(created_at)');
+    await db.execute('CREATE INDEX scans_status ON scans(status)');
+
+    await db.execute('''
+      CREATE TABLE aliases (
+        alias TEXT PRIMARY KEY,
+        key TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX aliases_key ON aliases(key)');
+    await _crearTablaRecetas(db);
+  }
+}

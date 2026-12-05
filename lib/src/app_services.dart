@@ -1,0 +1,82 @@
+import 'data/inventory_db.dart';
+import 'recipes/cooking_settings.dart';
+import 'services/image_prep_service.dart';
+import 'services/recipe_client.dart';
+import 'services/inventory_service.dart';
+import 'services/reconcile_service.dart';
+import 'services/shopping_service.dart';
+import 'services/vision_client.dart';
+
+/// Servicios que comparten las pantallas. Se crean una vez en main().
+class AppServices {
+  AppServices({
+    required this.db,
+    required this.vision,
+    required this.recipes,
+    this.prep = const ImagePrepService(),
+    this.reconcile = const ReconcileService(),
+    this.shopping = const ShoppingService(),
+    this.cooking = const CookingSettings(),
+  }) : inventory = InventoryService(db);
+
+  final InventoryDb db;
+  final InventoryService inventory;
+  final VisionClient vision;
+  final RecipeClient recipes;
+  final CookingSettings cooking;
+  final ImagePrepService prep;
+  final ReconcileService reconcile;
+  final ShoppingService shopping;
+}
+
+/// Ubicaciones y niveles de stock tal como los guarda la base de datos.
+const kUbicaciones = <String, String>{
+  'nevera': 'Nevera',
+  'congelador': 'Congelador',
+  'despensa': 'Despensa',
+};
+
+/// Familias de producto (mismas claves que usa la IA) con su nombre para mostrar.
+const kCategorias = <String, String>{
+  'lacteos': 'Lácteos',
+  'carne_pescado': 'Carne y pescado',
+  'fruta': 'Fruta',
+  'verdura': 'Verdura',
+  'bebidas': 'Bebidas',
+  'huevos': 'Huevos',
+  'panaderia': 'Panadería',
+  'conservas': 'Conservas',
+  'salsas_condimentos': 'Salsas y condimentos',
+  'congelados': 'Congelados',
+  'despensa_seca': 'Despensa seca',
+  'snacks': 'Snacks',
+  'otros': 'Otros',
+};
+
+/// Nombre para mostrar de una familia; si no es conocida, la clave legible.
+String nombreCategoria(String clave) => kCategorias[clave] ?? clave.replaceAll('_', ' ');
+
+const kNiveles = <String, String>{
+  'alto': 'Mucho',
+  'medio': 'Medio',
+  'bajo': 'Poco',
+  'agotado': 'Agotado',
+};
+
+/// Mensaje en español para cada código de error de la función.
+String mensajeError(String codigo) {
+  switch (codigo) {
+    case 'imagen_grande':
+      return 'La foto es demasiado grande. Prueba con otra.';
+    case 'limite':
+      return 'Has alcanzado el límite de análisis de hoy.';
+    case 'ia_no_disponible':
+      return 'El servicio de análisis no está disponible ahora.';
+    case 'respuesta_invalida':
+      return 'La respuesta del análisis no se ha entendido. Reintenta.';
+    case 'red':
+      return 'Sin conexión. Revisa internet y reintenta.';
+    default:
+      return 'No se ha podido analizar la foto. Reintenta.';
+  }
+}
