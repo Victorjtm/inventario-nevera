@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'src/app_services.dart';
 import 'src/config.dart';
 import 'src/data/inventory_db.dart';
+import 'src/recipes/preloaded_recipes.dart';
 import 'src/services/recipe_client.dart';
 import 'src/services/vision_client.dart';
 import 'src/ui/home_screen.dart';
@@ -23,10 +24,20 @@ Future<String> _deviceId() async {
   return id;
 }
 
+/// Añade una sola vez las recetas que vienen con la app (si se borran, no vuelven).
+Future<void> _cargarRecetasPrecargadas(InventoryDb db) async {
+  final prefs = await SharedPreferences.getInstance();
+  const clave = 'recetas_precargadas';
+  final antes = prefs.getStringList(clave) ?? const <String>[];
+  final despues = await cargarRecetasPrecargadas(db, antes);
+  if (despues.length != antes.length) await prefs.setStringList(clave, despues);
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final db = await InventoryDb.open(path: p.join(await getDatabasesPath(), 'inventario.db'));
   final deviceId = await _deviceId();
+  await _cargarRecetasPrecargadas(db);
   final services = AppServices(
     db: db,
     vision: VisionClient(
