@@ -42,3 +42,10 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - Comprar suma la cantidad a la que había (`addPurchasedStock`, también en productos editados a mano). Un producto nuevo con marca en el ticket se guarda como `nombre|marca`.
 - SQLite v6: `purchases` (historial por producto con tienda, fecha del ticket, cantidad, importe y kilos) y `ticket_links` (texto del ticket → producto). `savePriceIfNewer`: un ticket antiguo no pisa el último precio.
 - La ficha del producto muestra lo que ha costado (última vez, media, tienda más barata); la lista de la compra muestra «En casa» y el último precio con su tienda.
+- `leer-ticket` desplegada con esta versión el 2026-12-11.
+
+### Tickets guardados y gastos
+- SQLite v7: `tickets` (cabecera: día, tienda, total de las líneas, total impreso, modo y nombres de las fotos) y `purchases.ticket_id`. Id estable (`TicketService.idTicket`): guardar el mismo ticket dos veces no lo duplica.
+- Fotos: `TicketPhotoStore` las guarda al pulsar Guardar en `<getDatabasesPath()>/tickets/<id>/1.jpg…` (las mismas de 1600 px que se enviaron a leer). Solo en el móvil.
+- `gastos_service` (puro): tramos semana (lunes–domingo), mes y año; total, tickets, artículos, por producto, por tienda, serie para la gráfica y CSV («;», coma decimal, con BOM). Las compras de antes de la v7 cuentan como un ticket por día y tienda.
+- `gastos_screen` (desde el inicio, «Gastos y tickets guardados»): total grande con comparación, barras de los últimos 6 periodos, por tienda y vistas Productos / Tickets / Tabla; exporta el periodo como CSV. `ticket_detail_screen`: fotos (con zoom), líneas y borrar (quita compras y fotos; precios y Mi nevera no cambian).

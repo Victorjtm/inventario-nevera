@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -53,6 +54,9 @@ class _TicketScreenState extends State<TicketScreen> {
   List<FridgeEntry> _nevera = [];
   List<ShoppingListItem> _pendientes = [];
   List<InventoryItem> _inventario = [];
+
+  /// Las fotos tal como se enviaron a leer: son las que se guardan con el ticket.
+  List<Uint8List> _fotosLeidas = [];
 
   Future<void> _hacerFoto() async {
     if (_fotos.length >= TicketClient.maxFotos) return;
@@ -112,6 +116,7 @@ class _TicketScreenState extends State<TicketScreen> {
             : <FridgeEntry>[];
         if (!mounted) return;
         setState(() {
+          _fotosLeidas = [for (final f in preparadas) base64Decode(f)];
           _pendientes = pendientes;
           _inventario = inventario;
           _lineas = lineas;
@@ -145,6 +150,9 @@ class _TicketScreenState extends State<TicketScreen> {
       now: DateTime.now(),
       nevera: _modo == _Modo.hoy ? _nevera : null,
       fecha: _ticket?.fecha,
+      totalImpreso: _ticket?.total,
+      fotos: _fotosLeidas,
+      almacenFotos: widget.services.ticketPhotos,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -438,7 +446,7 @@ class _TicketScreenState extends State<TicketScreen> {
         const SizedBox(height: 16),
         const Text(
           'Las fotos y los nombres de tu lista y de tus productos se envían a un servicio de IA para leer el ticket. '
-          'No se guardan en el servidor.',
+          'No se guardan en el servidor. Al guardar el ticket, sus fotos se quedan en tu móvil, en «Gastos».',
           style: TextStyle(fontSize: 12),
         ),
       ],

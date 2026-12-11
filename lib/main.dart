@@ -10,6 +10,7 @@ import 'src/config.dart';
 import 'src/data/inventory_db.dart';
 import 'src/services/recipe_client.dart';
 import 'src/services/ticket_client.dart';
+import 'src/services/ticket_photo_store.dart';
 import 'src/services/vision_client.dart';
 import 'src/ui/home_screen.dart';
 
@@ -26,7 +27,8 @@ Future<String> _deviceId() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final db = await InventoryDb.open(path: p.join(await getDatabasesPath(), 'inventario.db'));
+  final carpetaDatos = await getDatabasesPath();
+  final db = await InventoryDb.open(path: p.join(carpetaDatos, 'inventario.db'));
   final deviceId = await _deviceId();
   final services = AppServices(
     db: db,
@@ -45,6 +47,7 @@ Future<void> main() async {
       anonKey: kAnonKey,
       deviceId: deviceId,
     ),
+    ticketPhotos: TicketPhotoStore(p.join(carpetaDatos, 'tickets')),
   );
   runApp(InventarioApp(services: services));
 }

@@ -4,6 +4,7 @@ import '../app_services.dart';
 import '../models/scan_session.dart';
 import 'capture_screen.dart';
 import 'cook_screen.dart';
+import 'gastos_screen.dart';
 import 'pantry_screen.dart';
 import 'saved_recipes_screen.dart';
 import 'review_screen.dart';
@@ -72,6 +73,12 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () => _ir(TicketScreen(services: widget.services)),
             icon: const Icon(Icons.receipt_long),
             label: const Text('Leer un ticket de compra'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => _ir(GastosScreen(services: widget.services)),
+            icon: const Icon(Icons.bar_chart),
+            label: const Text('Gastos y tickets guardados'),
           ),
           const SizedBox(height: 12),
           FilledButton.tonalIcon(

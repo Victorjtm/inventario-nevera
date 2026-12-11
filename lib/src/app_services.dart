@@ -6,6 +6,7 @@ import 'services/inventory_service.dart';
 import 'services/reconcile_service.dart';
 import 'services/shopping_service.dart';
 import 'services/ticket_client.dart';
+import 'services/ticket_photo_store.dart';
 import 'services/vision_client.dart';
 
 /// Servicios que comparten las pantallas. Se crean una vez en main().
@@ -20,6 +21,7 @@ class AppServices {
     this.reconcile = const ReconcileService(),
     this.shopping = const ShoppingService(),
     this.cooking = const CookingSettings(),
+    this.ticketPhotos,
   }) : inventory = InventoryService(db);
 
   final InventoryDb db;
@@ -32,6 +34,9 @@ class AppServices {
   final ImagePrepService ticketPrep;
   final ReconcileService reconcile;
   final ShoppingService shopping;
+
+  /// Fotos de los tickets guardados. null en tests: no se guardan.
+  final TicketPhotoStore? ticketPhotos;
 }
 
 /// Ubicaciones y niveles de stock tal como los guarda la base de datos.

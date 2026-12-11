@@ -1,9 +1,12 @@
+import 'dart:typed_data';
+
 import '../data/inventory_db.dart';
 import '../models/inventory_item.dart';
 import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
 import '../utils/normalize_key.dart';
 import 'shopping_list_service.dart';
+import 'ticket_photo_store.dart';
 
 /// Una línea del ticket tal como queda en la revisión: el usuario puede cambiar
 /// con qué producto de la lista y de Mi nevera se relaciona y si la guarda en «Del ticket».
@@ -88,8 +91,10 @@ class FridgeEntry {
 
 /// Qué se ha guardado al confirmar un ticket.
 class TicketSaveResult {
-  const TicketSaveResult({required this.precios, required this.extras, this.nevera = 0});
+  const TicketSaveResult({required this.precios, required this.extras, this.nevera = 0, this.ticketId});
 
+  /// Ticket guardado en «Mis tickets».
+  final String? ticketId;
   final int precios;
   final int extras;
   final int nevera;
@@ -232,9 +237,13 @@ class TicketService {
     required DateTime now,
     List<FridgeEntry>? nevera,
     String? fecha,
+    double? totalImpreso,
+    List<Uint8List> fotos = const [],
+    TicketPhotoStore? almacenFotos,
   }) async {
     final ahora = now.toUtc().toIso8601String();
     final dia = fecha != null && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(fecha) ? fecha : ahora.substring(0, 10);
+    final ticketId = idTicket(dia, comercio, [for (final r in lineas) r.linea]);
     // El precio cuenta desde el día del ticket: uno antiguo no pisa uno más nuevo.
     final fechaPrecio = dia == ahora.substring(0, 10) ? ahora : '${dia}T12:00:00.000Z';
     final claves = <String>{};
@@ -296,10 +305,42 @@ class TicketService {
         amount: l.importe,
         weightKg: l.pesoKg,
         createdAt: ahora,
+        ticketId: ticketId,
       ));
     }
 
-    return TicketSaveResult(precios: claves.length, extras: extras, nevera: enNevera?.productos ?? 0);
+    final nombresFotos = almacenFotos == null ? const <String>[] : await almacenFotos.save(ticketId, fotos);
+    await _db.saveTicket(SavedTicket(
+      id: ticketId,
+      date: dia,
+      store: comercio,
+      // Redondeado a céntimos: sumar 5,4 + 2,2 da 7,6000000000000005.
+      total: (lineas.fold(0.0, (suma, r) => suma + r.linea.importe) * 100).round() / 100,
+      printedTotal: totalImpreso,
+      lineCount: lineas.length,
+      mode: nevera == null ? 'anterior' : 'hoy',
+      photos: nombresFotos,
+      createdAt: ahora,
+    ));
+
+    return TicketSaveResult(
+      precios: claves.length,
+      extras: extras,
+      nevera: enNevera?.productos ?? 0,
+      ticketId: ticketId,
+    );
+  }
+
+  /// Id estable de un ticket: el mismo ticket guardado dos veces es el mismo,
+  /// no dos. Solo letras, números y guiones (también nombra su carpeta de fotos).
+  static String idTicket(String dia, String? comercio, List<TicketLine> lineas) {
+    final firma = [dia, comercio ?? '', for (final l in lineas) '${l.texto}=${l.importe.toStringAsFixed(2)}'].join('|');
+    // FNV-1a de 32 bits: basta para distinguir tickets del mismo día.
+    var h = 0x811c9dc5;
+    for (final c in firma.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    return 'tk-$dia-${h.toRadixString(16).padLeft(8, '0')}';
   }
 
   /// Escribe en Mi nevera las entradas marcadas. Lo que ya estaba suma la cantidad comprada

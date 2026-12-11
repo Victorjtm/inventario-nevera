@@ -14,7 +14,7 @@ class InventoryDb {
 
   final Database _db;
 
-  static const int schemaVersion = 6;
+  static const int schemaVersion = 7;
 
   /// Abre (o crea) la base. En tests se pasa una [factory] en memoria.
   static Future<InventoryDb> open({
@@ -50,6 +50,15 @@ class InventoryDb {
           // v6: historial de compras por producto y textos de ticket aprendidos.
           if (antigua < 6) {
             await _crearTablasCompras(db);
+          }
+          // v7: tickets guardados con sus fotos; cada compra sabe de qué ticket sale.
+          if (antigua < 7) {
+            // Si viene de antes de la v6, `purchases` ya se ha creado con la columna.
+            final columnas = await db.rawQuery('PRAGMA table_info(purchases)');
+            if (!columnas.any((c) => c['name'] == 'ticket_id')) {
+              await db.execute('ALTER TABLE purchases ADD COLUMN ticket_id TEXT');
+            }
+            await _crearTablaTickets(db);
           }
         },
       ),
@@ -139,6 +148,49 @@ class InventoryDb {
     return rows.map(Purchase.fromRow).toList();
   }
 
+  /// Compras entre dos días (AAAA-MM-DD, ambos incluidos), las más recientes primero.
+  /// Sin límites, todas.
+  Future<List<Purchase>> listPurchasesBetween({String? desde, String? hasta}) async {
+    final filtros = <String>[if (desde != null) 'date >= ?', if (hasta != null) 'date <= ?'];
+    final rows = await _db.query(
+      'purchases',
+      where: filtros.isEmpty ? null : filtros.join(' AND '),
+      whereArgs: [?desde, ?hasta],
+      orderBy: 'date DESC, created_at DESC',
+    );
+    return rows.map(Purchase.fromRow).toList();
+  }
+
+  /// Guarda la cabecera de un ticket (crea o reemplaza por id).
+  Future<void> saveTicket(SavedTicket ticket) async {
+    await _db.insert('tickets', ticket.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// Tickets guardados, los más recientes primero.
+  Future<List<SavedTicket>> listTickets() async {
+    final rows = await _db.query('tickets', orderBy: 'date DESC, created_at DESC');
+    return rows.map(SavedTicket.fromRow).toList();
+  }
+
+  Future<SavedTicket?> findTicket(String id) async {
+    final rows = await _db.query('tickets', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : SavedTicket.fromRow(rows.first);
+  }
+
+  /// Líneas de un ticket, en el orden en que se guardaron.
+  Future<List<Purchase>> listTicketPurchases(String ticketId) async {
+    final rows = await _db.query('purchases', where: 'ticket_id = ?', whereArgs: [ticketId], orderBy: 'rowid');
+    return rows.map(Purchase.fromRow).toList();
+  }
+
+  /// Borra un ticket y sus compras del historial. Los precios y Mi nevera no cambian.
+  Future<void> deleteTicket(String id) async {
+    await _db.transaction((txn) async {
+      await txn.delete('purchases', where: 'ticket_id = ?', whereArgs: [id]);
+      await txn.delete('tickets', where: 'id = ?', whereArgs: [id]);
+    });
+  }
+
   /// Recuerda a qué producto de Mi nevera corresponde un texto de ticket
   /// ("leche semi hacendado" → "leche|hacendado") para relacionarlo solo la próxima vez.
   Future<void> saveTicketLink(String textKey, String productKey, {required String ahoraIso}) async {
@@ -185,7 +237,8 @@ class InventoryDb {
         quantity INTEGER NOT NULL DEFAULT 1,
         amount REAL NOT NULL,
         weight_kg REAL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        ticket_id TEXT
       )
     ''');
     await db.execute('CREATE INDEX IF NOT EXISTS purchases_product ON purchases(product_key, date)');
@@ -469,5 +522,25 @@ class InventoryDb {
     await _crearTablaRecetas(db);
     await _crearTablasTicket(db);
     await _crearTablasCompras(db);
+    await _crearTablaTickets(db);
+  }
+
+  static Future<void> _crearTablaTickets(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS tickets (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        store TEXT,
+        total REAL NOT NULL,
+        printed_total REAL,
+        line_count INTEGER NOT NULL DEFAULT 0,
+        mode TEXT NOT NULL DEFAULT 'anterior',
+        photos TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS tickets_date ON tickets(date)');
+    await db.execute('CREATE INDEX IF NOT EXISTS purchases_ticket ON purchases(ticket_id)');
+    await db.execute('CREATE INDEX IF NOT EXISTS purchases_date ON purchases(date)');
   }
 }

@@ -163,9 +163,13 @@ class Purchase {
     this.brand,
     this.store,
     this.weightKg,
+    this.ticketId,
   });
 
   final String id;
+
+  /// Ticket guardado del que sale (null en compras guardadas antes de la v7).
+  final String? ticketId;
 
   /// Producto al que se ha asignado: clave de Mi nevera (o el nombre si no está en casa).
   final String productKey;
@@ -200,6 +204,7 @@ class Purchase {
         'amount': amount,
         'weight_kg': weightKg,
         'created_at': createdAt,
+        'ticket_id': ticketId,
       };
 
   factory Purchase.fromRow(Map<String, Object?> row) => Purchase(
@@ -214,7 +219,71 @@ class Purchase {
         amount: (row['amount']! as num).toDouble(),
         weightKg: (row['weight_kg'] as num?)?.toDouble(),
         createdAt: row['created_at']! as String,
+        ticketId: row['ticket_id'] as String?,
       );
+}
+
+/// Ticket guardado (fila de la tabla `tickets`): la cabecera y sus fotos.
+/// Las líneas son las compras (`purchases`) con su [id].
+class SavedTicket {
+  const SavedTicket({
+    required this.id,
+    required this.date,
+    required this.total,
+    required this.lineCount,
+    required this.createdAt,
+    this.store,
+    this.printedTotal,
+    this.mode = 'anterior',
+    this.photos = const [],
+  });
+
+  final String id;
+
+  /// Día de la compra, AAAA-MM-DD.
+  final String date;
+  final String? store;
+
+  /// Suma de las líneas guardadas.
+  final double total;
+
+  /// Total impreso en el ticket, si se leyó.
+  final double? printedTotal;
+  final int lineCount;
+
+  /// «anterior» o «hoy».
+  final String mode;
+
+  /// Nombres de archivo de las fotos, dentro de la carpeta del ticket.
+  final List<String> photos;
+  final String createdAt; // ISO 8601
+
+  Map<String, Object?> toRow() => {
+        'id': id,
+        'date': date,
+        'store': store,
+        'total': total,
+        'printed_total': printedTotal,
+        'line_count': lineCount,
+        'mode': mode,
+        'photos': photos.join('\n'),
+        'created_at': createdAt,
+      };
+
+  factory SavedTicket.fromRow(Map<String, Object?> row) {
+    final fotos = row['photos'] as String? ?? '';
+    return SavedTicket(
+      id: row['id']! as String,
+      date: row['date']! as String,
+      store: row['store'] as String?,
+      total: (row['total']! as num).toDouble(),
+      printedTotal: (row['printed_total'] as num?)?.toDouble(),
+      lineCount: row['line_count'] as int? ?? 0,
+      mode: row['mode'] as String? ?? 'anterior',
+      photos: fotos.isEmpty ? const [] : fotos.split('\n'),
+      createdAt: row['created_at']! as String,
+    );
+  }
 }
 
 /// Resumen del historial de compras de un producto.
