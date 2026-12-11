@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_services.dart';
+import '../models/inventory_item.dart';
 import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
 import '../services/image_prep_service.dart';
@@ -13,6 +14,10 @@ import '../services/ticket_client.dart';
 import '../services/ticket_service.dart';
 import '../services/vision_client.dart' show VisionException;
 import '../utils/format_money.dart';
+import '../utils/normalize_key.dart';
+
+/// Opción «es un producto nuevo» al elegir a qué producto de casa va una línea.
+const _productoNuevo = #nuevo;
 
 /// Para qué se lee el ticket.
 enum _Modo {
@@ -47,6 +52,7 @@ class _TicketScreenState extends State<TicketScreen> {
   List<TicketReviewLine> _lineas = [];
   List<FridgeEntry> _nevera = [];
   List<ShoppingListItem> _pendientes = [];
+  List<InventoryItem> _inventario = [];
 
   Future<void> _hacerFoto() async {
     if (_fotos.length >= TicketClient.maxFotos) return;
@@ -81,6 +87,8 @@ class _TicketScreenState extends State<TicketScreen> {
     try {
       final db = widget.services.db;
       final pendientes = (await db.listShopping()).where((i) => !i.checked).toList();
+      final inventario = await db.listInventory();
+      final enlaces = await db.listTicketLinks();
       final prep = widget.services.ticketPrep;
       final preparadas = <String>[];
       for (final foto in _fotos) {
@@ -88,19 +96,24 @@ class _TicketScreenState extends State<TicketScreen> {
         // La foto de la cámara es grande: se reduce fuera del hilo de la interfaz.
         preparadas.add(await _prepararEnSegundoPlano(prep, bytes));
       }
-      final ticket = await widget.services.tickets.read(fotos: preparadas, lista: pendientes);
+      final ticket = await widget.services.tickets.read(
+        fotos: preparadas,
+        lista: pendientes,
+        productos: inventario,
+      );
       if (ticket.lineas.isEmpty) {
         _error = ticket.warnings.contains('no_es_ticket')
             ? 'Las fotos no parecen un ticket de compra.'
             : 'No se ha podido leer ningún artículo. Prueba con fotos más nítidas.';
       } else {
-        final lineas = TicketService.revisar(ticket, pendientes);
+        final lineas = TicketService.revisar(ticket, pendientes, inventario: inventario, enlaces: enlaces);
         final nevera = _modo == _Modo.hoy
             ? await TicketService(db).proponerNevera(lineas)
             : <FridgeEntry>[];
         if (!mounted) return;
         setState(() {
           _pendientes = pendientes;
+          _inventario = inventario;
           _lineas = lineas;
           _nevera = nevera;
           _ticket = ticket;
@@ -131,6 +144,7 @@ class _TicketScreenState extends State<TicketScreen> {
       comercio: _ticket?.comercio,
       now: DateTime.now(),
       nevera: _modo == _Modo.hoy ? _nevera : null,
+      fecha: _ticket?.fecha,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -165,6 +179,97 @@ class _TicketScreenState extends State<TicketScreen> {
       ),
     );
     if (elegido != null) setState(() => linea.enLista = elegido);
+  }
+
+  /// Elige a qué producto de Mi nevera se asignan la cantidad y el precio de una línea.
+  /// Primero salen los que tienen el mismo nombre.
+  Future<void> _elegirProducto(TicketReviewLine linea) async {
+    final nombre = normalizeKey(linea.linea.nombre);
+    final parecidos = _inventario.where((i) => nameKeyOf(i.key) == nombre).toList();
+    final resto = _inventario.where((i) => nameKeyOf(i.key) != nombre).toList()
+      ..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+    final elegido = await showModalBottomSheet<Object>(
+      context: context,
+      isScrollControlled: true,
+      builder: (hoja) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(hoja).size.height * 0.7),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              ListTile(
+                dense: true,
+                title: Text('«${linea.linea.texto}» es en casa:'),
+                subtitle: const Text('La cantidad y el precio se apuntan a ese producto.'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.add_circle_outline),
+                title: const Text('Un producto nuevo'),
+                onTap: () => Navigator.of(hoja).pop(_productoNuevo),
+              ),
+              for (final p in [...parecidos, ...resto])
+                ListTile(
+                  leading: Icon(
+                    p.key == linea.producto?.key ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(_nombreProducto(p)),
+                  subtitle: p.quantity == null ? null : Text('Tienes ${p.quantity} ${p.unit ?? 'ud'}'),
+                  onTap: () => Navigator.of(hoja).pop(p),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (elegido == null) return;
+    linea.elegirProducto(elegido is InventoryItem ? elegido : null);
+    final i = _lineas.indexOf(linea);
+    if (_modo == _Modo.hoy) {
+      final entrada = await TicketService(widget.services.db).entradaNevera(linea, i);
+      final j = _nevera.indexWhere((e) => e.linea == i);
+      if (j >= 0) _nevera[j] = entrada;
+    }
+    if (mounted) setState(() {});
+  }
+
+  static String _nombreProducto(InventoryItem p) =>
+      [p.displayName, if (p.brand != null) p.brand!, if (p.detail != null) p.detail!].join(' · ');
+
+  /// Lo que se dice de la línea respecto a Mi nevera, debajo de cada artículo.
+  Widget _textoProducto(TicketReviewLine l) {
+    final p = l.producto;
+    final texto = p == null
+        ? (_inventario.isEmpty ? null : 'No lo tenías en casa')
+        : l.productoDudoso
+            ? '¿Es tu ${_nombreProducto(p)}? Toca para elegir'
+            : 'Va a tu ${_nombreProducto(p)}';
+    if (texto == null) return const SizedBox.shrink();
+    return InkWell(
+      onTap: () => _elegirProducto(l),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Row(
+          children: [
+            Icon(
+              l.productoDudoso ? Icons.help_outline : Icons.kitchen_outlined,
+              size: 16,
+              color: l.productoDudoso ? Colors.orange : null,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                texto,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: l.productoDudoso ? Colors.orange.shade800 : null,
+                  decoration: TextDecoration.underline,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// Cambia nombre, familia, sitio o cantidad de lo que va a entrar en Mi nevera.
@@ -332,7 +437,7 @@ class _TicketScreenState extends State<TicketScreen> {
           ),
         const SizedBox(height: 16),
         const Text(
-          'Las fotos y los nombres de tu lista se envían a un servicio de IA para leer el ticket. '
+          'Las fotos y los nombres de tu lista y de tus productos se envían a un servicio de IA para leer el ticket. '
           'No se guardan en el servidor.',
           style: TextStyle(fontSize: 12),
         ),
@@ -375,6 +480,7 @@ class _TicketScreenState extends State<TicketScreen> {
     // Si la suma de lo leído no cuadra con el total impreso, falta o sobra alguna línea.
     final descuadre = ticket.total != null && (ticket.total! - ticket.sumaLineas).abs() > 0.05;
     final paraNevera = _nevera.where((e) => e.incluir).length;
+    final dudosos = _lineas.where((l) => l.productoDudoso).length;
 
     return Column(
       children: [
@@ -398,6 +504,18 @@ class _TicketScreenState extends State<TicketScreen> {
                             'puede faltar o estar repetida alguna línea.',
                     ].join(' '),
                     style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 13),
+                  ),
+                ),
+              if (dudosos > 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text(
+                    dudosos == 1
+                        ? 'Hay 1 artículo sin marca que puede ser de varios productos tuyos: '
+                            'comprueba el que tiene el signo de interrogación.'
+                        : 'Hay $dudosos artículos sin marca que pueden ser de varios productos tuyos: '
+                            'comprueba los que tienen el signo de interrogación.',
+                    style: TextStyle(color: Colors.orange.shade800, fontSize: 13),
                   ),
                 ),
               _cabecera('Estaban en tu lista (${deLaLista.length})'),
@@ -471,11 +589,13 @@ class _TicketScreenState extends State<TicketScreen> {
         color: l.linea.relacionDudosa ? Colors.orange : Colors.green,
       ),
       title: Text(l.enLista!.displayName),
-      subtitle: Text([
-        l.linea.texto,
-        if (l.linea.cantidad > 1) '${l.linea.cantidad} ud',
-        if (l.linea.relacionDudosa) 'relación dudosa',
-      ].join(' · ')),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_detalleLinea(l, dudosa: l.linea.relacionDudosa)),
+          _textoProducto(l),
+        ],
+      ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -496,10 +616,13 @@ class _TicketScreenState extends State<TicketScreen> {
       controlAffinity: ListTileControlAffinity.leading,
       onChanged: (v) => setState(() => l.guardarExtra = v ?? false),
       title: Text(_mayuscula(l.linea.nombre)),
-      subtitle: Text([
-        l.linea.texto,
-        if (l.linea.cantidad > 1) '${l.linea.cantidad} ud',
-      ].join(' · ')),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_detalleLinea(l)),
+          _textoProducto(l),
+        ],
+      ),
       secondary: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -524,8 +647,7 @@ class _TicketScreenState extends State<TicketScreen> {
       subtitle: Text([
         nombreCategoria(e.categoria),
         kUbicaciones[e.ubicacion] ?? e.ubicacion,
-        '${e.cantidad} ud',
-        if (e.reponeExistente) 'ya lo tenías: se repone',
+        if (e.reponeExistente) '+${e.cantidad} a lo que tenías' else '${e.cantidad} ud',
       ].join(' · ')),
       secondary: IconButton(
         tooltip: 'Cambiar',
@@ -534,6 +656,14 @@ class _TicketScreenState extends State<TicketScreen> {
       ),
     );
   }
+
+  static String _detalleLinea(TicketReviewLine l, {bool dudosa = false}) => [
+        l.linea.texto,
+        if (l.linea.cantidad > 1) '${l.linea.cantidad} ud',
+        if (l.linea.pesoKg != null) '${l.linea.pesoKg!.toStringAsFixed(3).replaceAll('.', ',')} kg',
+        if (l.linea.precioKg != null) '${euros(l.linea.precioKg!)}/kg',
+        if (dudosa) 'relación dudosa',
+      ].join(' · ');
 
   static String _mayuscula(String t) => t.isEmpty ? t : '${t[0].toUpperCase()}${t.substring(1)}';
 

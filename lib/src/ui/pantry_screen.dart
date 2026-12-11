@@ -10,6 +10,7 @@ import '../services/shopping_list_service.dart';
 import '../services/shopping_pdf_service.dart';
 import '../services/ticket_service.dart';
 import '../utils/format_money.dart';
+import '../utils/normalize_key.dart';
 import 'edit_product_sheet.dart';
 import '../services/shopping_service.dart';
 
@@ -113,10 +114,12 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
   }
 
   Future<void> _editar(InventoryItem it) async {
+    final compras = await widget.services.db.listPurchases(it.key);
+    if (!mounted) return;
     final resultado = await showModalBottomSheet<Object?>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => EditProductSheet(item: it),
+      builder: (_) => EditProductSheet(item: it, compras: compras),
     );
     if (resultado == null) return;
     if (resultado == eliminarProducto) {
@@ -454,12 +457,33 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     );
   }
 
-  /// Último precio pagado por el producto, si se conoce por algún ticket.
+  /// Lo que tienes en casa de ese producto y el último precio pagado, si se conocen.
   Widget? _precioEnLista(ShoppingListItem it) {
+    final enCasa = _enCasa(it.key);
     final p = TicketService.precioDe(it.key, _precios);
-    if (p == null) return null;
-    final importe = euros(p.unitPrice * it.quantity);
-    return Text(p.store == null ? '≈ $importe' : '≈ $importe · ${p.store}');
+    final partes = [
+      ?enCasa,
+      if (p != null) '≈ ${euros(p.unitPrice * it.quantity)}${p.store == null ? '' : ' en ${p.store}'}',
+    ];
+    return partes.isEmpty ? null : Text(partes.join(' · '));
+  }
+
+  /// "En casa: 2 ud" o "En casa: queda poco": el mismo producto o, si no está, los del mismo nombre.
+  String? _enCasa(String key) {
+    var productos = _inventario.where((i) => i.key == key).toList();
+    if (productos.isEmpty) {
+      final nombre = nameKeyOf(key);
+      productos = _inventario.where((i) => nameKeyOf(i.key) == nombre).toList();
+    }
+    if (productos.isEmpty) return null;
+    final contados = productos.where((i) => i.quantity != null).toList();
+    final unidades = productos.map((i) => i.unit ?? 'ud').toSet();
+    if (contados.length == productos.length && unidades.length == 1) {
+      final total = contados.fold<int>(0, (s, i) => s + i.quantity!);
+      return 'En casa: $total ${productos.first.unit ?? 'ud'}';
+    }
+    final p = productos.first;
+    return 'En casa: ${(kNiveles[p.stock] ?? p.stock).toLowerCase()}';
   }
 
   // ------------------------------------------------------------------ Del ticket

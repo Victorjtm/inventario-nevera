@@ -8,6 +8,10 @@ class TicketLine {
     required this.importe,
     this.idLista,
     this.confianza = 0,
+    this.marca,
+    this.pesoKg,
+    this.claveProducto,
+    this.confianzaProducto = 0,
   });
 
   /// Descripción tal como está impresa en el ticket ("LECHE SEMI HACENDADO 6L").
@@ -28,6 +32,21 @@ class TicketLine {
 
   /// Seguridad de esa relación, 0–1.
   final double confianza;
+
+  /// Marca impresa en la línea ("HACENDADO"), si la trae.
+  final String? marca;
+
+  /// Kilos, en productos a peso.
+  final double? pesoKg;
+
+  /// Clave del producto de Mi nevera con el que la IA lo ha relacionado.
+  final String? claveProducto;
+
+  /// Seguridad de esa relación, 0–1.
+  final double confianzaProducto;
+
+  /// Precio por kilo, en productos a peso.
+  double? get precioKg => pesoKg != null && pesoKg! > 0 ? importe / pesoKg! : null;
 
   double get precioUnidad => cantidad > 0 ? importe / cantidad : importe;
 
@@ -127,4 +146,151 @@ class TicketExtra {
         store: row['store'] as String?,
         createdAt: row['created_at']! as String,
       );
+}
+
+/// Una compra de un producto leída de un ticket (fila de la tabla `purchases`).
+/// Forma el historial de precios del producto, sea cual sea la tienda.
+class Purchase {
+  const Purchase({
+    required this.id,
+    required this.productKey,
+    required this.nameKey,
+    required this.text,
+    required this.date,
+    required this.quantity,
+    required this.amount,
+    required this.createdAt,
+    this.brand,
+    this.store,
+    this.weightKg,
+  });
+
+  final String id;
+
+  /// Producto al que se ha asignado: clave de Mi nevera (o el nombre si no está en casa).
+  final String productKey;
+  final String nameKey;
+
+  /// Descripción tal como está impresa en el ticket.
+  final String text;
+  final String? brand;
+  final String? store;
+
+  /// Día de la compra, AAAA-MM-DD (la del ticket o, si no se lee, la de guardarlo).
+  final String date;
+  final int quantity;
+
+  /// Lo pagado por la línea completa.
+  final double amount;
+  final double? weightKg;
+  final String createdAt; // ISO 8601
+
+  double get unitPrice => quantity > 0 ? amount / quantity : amount;
+  double? get pricePerKg => weightKg != null && weightKg! > 0 ? amount / weightKg! : null;
+
+  Map<String, Object?> toRow() => {
+        'id': id,
+        'product_key': productKey,
+        'name_key': nameKey,
+        'text': text,
+        'brand': brand,
+        'store': store,
+        'date': date,
+        'quantity': quantity,
+        'amount': amount,
+        'weight_kg': weightKg,
+        'created_at': createdAt,
+      };
+
+  factory Purchase.fromRow(Map<String, Object?> row) => Purchase(
+        id: row['id']! as String,
+        productKey: row['product_key']! as String,
+        nameKey: row['name_key']! as String,
+        text: row['text']! as String,
+        brand: row['brand'] as String?,
+        store: row['store'] as String?,
+        date: row['date']! as String,
+        quantity: row['quantity'] as int? ?? 1,
+        amount: (row['amount']! as num).toDouble(),
+        weightKg: (row['weight_kg'] as num?)?.toDouble(),
+        createdAt: row['created_at']! as String,
+      );
+}
+
+/// Resumen del historial de compras de un producto.
+class PriceSummary {
+  const PriceSummary({
+    required this.last,
+    required this.average,
+    required this.perKg,
+    required this.count,
+    this.cheapestStore,
+    this.cheapestPrice,
+  });
+
+  /// La compra más reciente.
+  final Purchase last;
+
+  /// Precio medio (por unidad o, si [perKg], por kilo).
+  final double average;
+
+  /// Los precios se comparan por kilo (productos a peso).
+  final bool perKg;
+  final int count;
+
+  /// Tienda donde ha salido más barato de media, si se ha comprado en más de una.
+  final String? cheapestStore;
+  final double? cheapestPrice;
+
+  /// Precio comparable de una compra: por kilo si [perKg], si no por unidad.
+  static double? comparable(Purchase p, {required bool perKg}) => perKg ? p.pricePerKg : p.unitPrice;
+
+  /// null si no hay compras. Función pura.
+  static PriceSummary? of(List<Purchase> compras) {
+    if (compras.isEmpty) return null;
+    final ordenadas = [...compras]..sort((a, b) {
+        final porFecha = b.date.compareTo(a.date);
+        return porFecha != 0 ? porFecha : b.createdAt.compareTo(a.createdAt);
+      });
+    // A peso si todas las compras traen los kilos.
+    final perKg = ordenadas.every((p) => p.pricePerKg != null);
+    final precios = [for (final p in ordenadas) comparable(p, perKg: perKg)!];
+    final media = precios.reduce((a, b) => a + b) / precios.length;
+
+    final porTienda = <String, List<double>>{};
+    final nombres = <String, String>{};
+    for (var i = 0; i < ordenadas.length; i++) {
+      final tienda = ordenadas[i].store?.trim();
+      if (tienda == null || tienda.isEmpty) continue;
+      final clave = _claveTienda(tienda);
+      nombres.putIfAbsent(clave, () => tienda);
+      porTienda.putIfAbsent(clave, () => []).add(precios[i]);
+    }
+    String? barata;
+    double? precioBarato;
+    if (porTienda.length > 1) {
+      for (final e in porTienda.entries) {
+        final m = e.value.reduce((a, b) => a + b) / e.value.length;
+        if (precioBarato == null || m < precioBarato) {
+          precioBarato = m;
+          barata = nombres[e.key];
+        }
+      }
+    }
+    return PriceSummary(
+      last: ordenadas.first,
+      average: media,
+      perKg: perKg,
+      count: ordenadas.length,
+      cheapestStore: barata,
+      cheapestPrice: precioBarato,
+    );
+  }
+
+  /// "MERCADONA, S.A." y "Mercadona" cuentan como la misma tienda.
+  static String _claveTienda(String t) => t
+      .toLowerCase()
+      .replaceAll(RegExp(r'\bs\.?\s?a\.?(\s?u\.?)?$'), '')
+      .replaceAll(RegExp(r'[^a-z0-9ñáéíóúü]+'), ' ')
+      .trim();
 }

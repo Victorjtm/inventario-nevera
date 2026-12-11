@@ -14,7 +14,7 @@ class InventoryDb {
 
   final Database _db;
 
-  static const int schemaVersion = 5;
+  static const int schemaVersion = 6;
 
   /// Abre (o crea) la base. En tests se pasa una [factory] en memoria.
   static Future<InventoryDb> open({
@@ -46,6 +46,10 @@ class InventoryDb {
           // v5: precios leídos de los tickets y lista «Del ticket».
           if (antigua < 5) {
             await _crearTablasTicket(db);
+          }
+          // v6: historial de compras por producto y textos de ticket aprendidos.
+          if (antigua < 6) {
+            await _crearTablasCompras(db);
           }
         },
       ),
@@ -107,6 +111,91 @@ class InventoryDb {
   /// Guarda el último precio pagado por un producto (crea o reemplaza por nombre).
   Future<void> savePrice(KnownPrice precio) async {
     await _db.insert('prices', precio.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// Guarda el precio solo si es tan reciente o más que el que ya había:
+  /// leer un ticket antiguo no pisa un precio más nuevo.
+  Future<void> savePriceIfNewer(KnownPrice precio) async {
+    await _db.transaction((txn) async {
+      final rows = await txn.query('prices', where: 'name_key = ?', whereArgs: [precio.nameKey], limit: 1);
+      if (rows.isNotEmpty && (rows.first['updated_at']! as String).compareTo(precio.updatedAt) > 0) return;
+      await txn.insert('prices', precio.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  /// Guarda una compra del historial. Si ya existía (mismo id), la sustituye.
+  Future<void> savePurchase(Purchase compra) async {
+    await _db.insert('purchases', compra.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// Compras de un producto, las más recientes primero.
+  Future<List<Purchase>> listPurchases(String productKey) async {
+    final rows = await _db.query(
+      'purchases',
+      where: 'product_key = ?',
+      whereArgs: [productKey],
+      orderBy: 'date DESC, created_at DESC',
+    );
+    return rows.map(Purchase.fromRow).toList();
+  }
+
+  /// Recuerda a qué producto de Mi nevera corresponde un texto de ticket
+  /// ("leche semi hacendado" → "leche|hacendado") para relacionarlo solo la próxima vez.
+  Future<void> saveTicketLink(String textKey, String productKey, {required String ahoraIso}) async {
+    await _db.insert(
+      'ticket_links',
+      {'text_key': textKey, 'product_key': productKey, 'updated_at': ahoraIso},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Textos de ticket aprendidos → clave del producto.
+  Future<Map<String, String>> listTicketLinks() async {
+    final rows = await _db.query('ticket_links');
+    return {for (final r in rows) r['text_key']! as String: r['product_key']! as String};
+  }
+
+  /// Suma lo comprado a un producto que ya está en Mi nevera: la cantidad se añade a la
+  /// que había (también en los editados a mano), el stock pasa a alto y se guarda dónde está.
+  /// Devuelve false si el producto no existe.
+  Future<bool> addPurchasedStock(
+    String key,
+    int cantidad, {
+    required String location,
+    required String ahoraIso,
+  }) async {
+    final n = await _db.rawUpdate(
+      'UPDATE inventory SET quantity = COALESCE(quantity, 0) + ?, stock = ?, location = ?, '
+      'last_seen_at = ?, updated_at = ? WHERE key = ?',
+      [cantidad, 'alto', location, ahoraIso, ahoraIso, key],
+    );
+    return n > 0;
+  }
+
+  static Future<void> _crearTablasCompras(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS purchases (
+        id TEXT PRIMARY KEY,
+        product_key TEXT NOT NULL,
+        name_key TEXT NOT NULL,
+        text TEXT NOT NULL,
+        brand TEXT,
+        store TEXT,
+        date TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        amount REAL NOT NULL,
+        weight_kg REAL,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS purchases_product ON purchases(product_key, date)');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS ticket_links (
+        text_key TEXT PRIMARY KEY,
+        product_key TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
   }
 
   /// Últimos precios conocidos, por nombre normalizado.
@@ -379,5 +468,6 @@ class InventoryDb {
     await db.execute('CREATE INDEX aliases_key ON aliases(key)');
     await _crearTablaRecetas(db);
     await _crearTablasTicket(db);
+    await _crearTablasCompras(db);
   }
 }

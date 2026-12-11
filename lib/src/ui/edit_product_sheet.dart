@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_services.dart';
 import '../models/inventory_item.dart';
+import '../models/ticket.dart';
+import '../utils/format_money.dart';
 
 const _unidades = ['ud', 'paquete', 'botella', 'bote', 'g', 'ml'];
 
@@ -10,9 +12,12 @@ const eliminarProducto = #eliminar;
 
 /// Hoja para editar un producto a mano. Al guardar devuelve el producto editado.
 class EditProductSheet extends StatefulWidget {
-  const EditProductSheet({super.key, required this.item});
+  const EditProductSheet({super.key, required this.item, this.compras = const []});
 
   final InventoryItem item;
+
+  /// Historial de compras del producto (de los tickets), lo más reciente primero.
+  final List<Purchase> compras;
 
   @override
   State<EditProductSheet> createState() => _EditProductSheetState();
@@ -206,6 +211,7 @@ class _EditProductSheetState extends State<EditProductSheet> {
                     ),
                 ],
               ),
+              if (widget.compras.isNotEmpty) _historial(context),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 secondary: const Icon(Icons.push_pin_outlined),
@@ -244,4 +250,58 @@ class _EditProductSheetState extends State<EditProductSheet> {
       ),
     );
   }
+
+  /// Lo que ha costado el producto en cada compra, sea cual sea la tienda.
+  Widget _historial(BuildContext context) {
+    final r = PriceSummary.of(widget.compras)!;
+    final unidad = r.perKg ? '/kg' : '';
+    final ultimo = PriceSummary.comparable(r.last, perKg: r.perKg)!;
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Lo que te ha costado', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 6),
+            Text([
+              'Última vez: ${euros(ultimo)}$unidad',
+              if (r.last.store != null) r.last.store!,
+              fechaCorta(r.last.date),
+            ].join(' · ')),
+            if (r.count > 1) Text('Media: ${euros(r.average)}$unidad en ${r.count} compras'),
+            if (r.cheapestStore != null)
+              Text(
+                'Más barato en ${r.cheapestStore}: ${euros(r.cheapestPrice!)}$unidad de media',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            const Divider(),
+            for (final c in widget.compras.take(6))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  [
+                    fechaCorta(c.date),
+                    c.store ?? 'Tienda sin leer',
+                    if (c.weightKg != null)
+                      '${c.weightKg!.toStringAsFixed(3).replaceAll('.', ',')} kg'
+                    else
+                      '${c.quantity} ud',
+                    euros(c.amount),
+                  ].join(' · '),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "2026-12-05" → "05/12/2026".
+String fechaCorta(String iso) {
+  final p = iso.split('-');
+  return p.length == 3 ? '${p[2]}/${p[1]}/${p[0]}' : iso;
 }

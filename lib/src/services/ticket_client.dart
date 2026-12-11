@@ -2,12 +2,13 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../models/inventory_item.dart';
 import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
 import 'vision_client.dart' show VisionException;
 
 /// Llama a la Edge Function `leer-ticket`: extrae los artículos y precios de la foto
-/// de un ticket y los relaciona con la lista de la compra.
+/// de un ticket y los relaciona con la lista de la compra y con los productos de Mi nevera.
 class TicketClient {
   TicketClient({
     required this.baseUrl,
@@ -27,11 +28,23 @@ class TicketClient {
   /// Fotos que admite el servidor para un mismo ticket.
   static const int maxFotos = 6;
 
+  /// Productos de Mi nevera que admite el servidor.
+  static const int maxProductos = 400;
+
   /// [fotos]: las fotos del ticket ya preparadas (JPEG en base64), de arriba abajo.
   /// [lista]: productos de la lista de la compra con los que comparar; solo se envían
   /// su id y su nombre.
-  Future<Ticket> read({required List<String> fotos, required List<ShoppingListItem> lista}) async {
+  /// [productos]: lo que hay en Mi nevera, para asignar cada línea a su producto aunque
+  /// el ticket no traiga la marca. Solo se envían nombre y marca, con un id corto.
+  Future<Ticket> read({
+    required List<String> fotos,
+    required List<ShoppingListItem> lista,
+    List<InventoryItem> productos = const [],
+  }) async {
     final uri = Uri.parse('$baseUrl/leer-ticket');
+    // Id corto → clave del producto: las claves llevan espacios y barras, y no hace falta enviarlas.
+    final enviados = productos.take(maxProductos).toList();
+    final clavePorId = {for (var i = 0; i < enviados.length; i++) 'p$i': enviados[i].key};
     final http.Response res;
     try {
       res = await _client
@@ -47,6 +60,14 @@ class TicketClient {
               'deviceId': deviceId,
               'lista': [
                 for (final p in lista.take(150)) {'id': p.id, 'nombre': p.displayName},
+              ],
+              'productos': [
+                for (var i = 0; i < enviados.length; i++)
+                  {
+                    'id': 'p$i',
+                    'nombre': [enviados[i].displayName, if (enviados[i].detail != null) enviados[i].detail].join(' '),
+                    'marca': enviados[i].brand,
+                  },
               ],
             }),
           )
@@ -65,7 +86,7 @@ class TicketClient {
     final ids = lista.map((p) => p.id).toSet();
     final lineas = ((cuerpo['lineas'] as List?) ?? const [])
         .whereType<Map>()
-        .map((m) => _aLinea(m.cast<String, Object?>(), ids))
+        .map((m) => _aLinea(m.cast<String, Object?>(), ids, clavePorId))
         .whereType<TicketLine>()
         .toList();
     final comercio = cuerpo['comercio'];
@@ -91,7 +112,7 @@ class TicketClient {
     }
   }
 
-  TicketLine? _aLinea(Map<String, Object?> m, Set<String> ids) {
+  TicketLine? _aLinea(Map<String, Object?> m, Set<String> ids, Map<String, String> clavePorId) {
     final nombre = m['nombre'];
     final importe = m['importe'];
     if (nombre is! String || nombre.trim().isEmpty || importe is! num) return null;
@@ -101,6 +122,11 @@ class TicketClient {
     final confianza = m['confianza'];
     // Un id que no es de la lista enviada no se acepta como relación.
     final relacionado = idLista is String && ids.contains(idLista) ? idLista : null;
+    final idProducto = m['idProducto'];
+    final claveProducto = idProducto is String ? clavePorId[idProducto] : null;
+    final confianzaProducto = m['confianzaProducto'];
+    final marca = m['marca'];
+    final peso = m['pesoKg'];
     return TicketLine(
       texto: texto is String && texto.trim().isNotEmpty ? texto.trim() : nombre.trim(),
       nombre: nombre.trim(),
@@ -109,6 +135,12 @@ class TicketClient {
       importe: importe.toDouble(),
       idLista: relacionado,
       confianza: relacionado != null && confianza is num ? confianza.toDouble().clamp(0.0, 1.0) : 0,
+      marca: marca is String && marca.trim().isNotEmpty ? marca.trim() : null,
+      pesoKg: peso is num && peso > 0 ? peso.toDouble() : null,
+      claveProducto: claveProducto,
+      confianzaProducto: claveProducto != null && confianzaProducto is num
+          ? confianzaProducto.toDouble().clamp(0.0, 1.0)
+          : 0,
     );
   }
 }

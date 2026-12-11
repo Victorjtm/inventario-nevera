@@ -35,3 +35,10 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - App: `ticket_screen` (fotos, revisión y guardar), `ticket_client`, `ticket_service`, `models/ticket.dart`. `ImagePrepService.ticket()` envía cada foto a 1600 px.
 - Dos modos: «Ticket anterior» solo guarda precios y «Del ticket»; «Compra de hoy» además propone qué entra en Mi nevera (lista editable, nada se escribe sin confirmar). En ningún modo se marca la lista como comprada: el tick es siempre manual.
 - SQLite v5: `prices` (último precio por nombre) y `ticket_extras` (lista «Del ticket»: lo comprado que no estaba en la lista). `pantry_screen` muestra el precio y el coste estimado en la lista, y la pestaña «Del ticket».
+
+### Marca y precios por producto (rama `claude/project-thread-nypdwo`)
+- `leer-ticket` recibe también los productos de Mi nevera (`productos`: id corto `p0…`, nombre, marca) y devuelve por línea `marca` (solo si está impresa), `pesoKg`, `idProducto` y `confianzaProducto`. Hay que volver a desplegarla (`supabase functions deploy leer-ticket`); con la versión anterior la app sigue funcionando y asigna por nombre.
+- `TicketService.asignarProducto`: texto ya confirmado (`ticket_links`) > IA > producto de la lista > nombre y marca. Sin marca y con varias marcas propone la última que entró y lo marca como dudoso; la revisión deja elegir el producto o «producto nuevo».
+- Comprar suma la cantidad a la que había (`addPurchasedStock`, también en productos editados a mano). Un producto nuevo con marca en el ticket se guarda como `nombre|marca`.
+- SQLite v6: `purchases` (historial por producto con tienda, fecha del ticket, cantidad, importe y kilos) y `ticket_links` (texto del ticket → producto). `savePriceIfNewer`: un ticket antiguo no pisa el último precio.
+- La ficha del producto muestra lo que ha costado (última vez, media, tienda más barata); la lista de la compra muestra «En casa» y el último precio con su tienda.

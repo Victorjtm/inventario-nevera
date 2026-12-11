@@ -11,6 +11,7 @@ export const MAX_BYTES_IMAGEN = 1.5 * 1024 * 1024;
 export const MAX_FOTOS = 6;
 export const MAX_LINEAS = 200;
 export const MAX_LISTA = 150;
+export const MAX_PRODUCTOS = 400;
 
 /** Producto pendiente de la lista de la compra, tal como lo envía la app. */
 export interface ProductoLista {
@@ -18,10 +19,18 @@ export interface ProductoLista {
   nombre: string;
 }
 
+/** Producto que el usuario ya tiene en casa (Mi nevera), tal como lo envía la app. */
+export interface ProductoCasa {
+  id: string;
+  nombre: string;
+  marca: string | null;
+}
+
 export interface EntradaTicket {
   imagesBase64: string[];
   deviceId: string;
   lista: ProductoLista[];
+  productos: ProductoCasa[];
 }
 
 export interface LineaTicket {
@@ -38,6 +47,14 @@ export interface LineaTicket {
   idLista: string | null;
   /** Seguridad de la relación con la lista, 0–1. */
   confianza: number;
+  /** Marca impresa en el ticket ("HACENDADO"), o null si no aparece. */
+  marca: string | null;
+  /** Kilos, solo en productos a peso. */
+  pesoKg: number | null;
+  /** Id del producto de casa al que corresponde, o null. */
+  idProducto: string | null;
+  /** Seguridad de la relación con el producto de casa, 0–1. */
+  confianzaProducto: number;
 }
 
 export interface RespuestaTicket {
@@ -91,14 +108,40 @@ export function validarEntrada(raw: unknown): Resultado<EntradaTicket> {
     lista.push({ id, nombre: limpio });
   }
 
-  return { ok: true, valor: { imagesBase64: fotos as string[], deviceId: r.deviceId, lista } };
+  const brutos = r.productos ?? [];
+  if (!Array.isArray(brutos) || brutos.length > MAX_PRODUCTOS) return { ok: false, error: "entrada_invalida" };
+  const productos: ProductoCasa[] = [];
+  const idsProductos = new Set<string>();
+  for (const p of brutos) {
+    if (typeof p !== "object" || p === null) return { ok: false, error: "entrada_invalida" };
+    const { id, nombre, marca } = p as Record<string, unknown>;
+    if (typeof id !== "string" || id.length === 0 || id.length > 64 || typeof nombre !== "string") {
+      return { ok: false, error: "entrada_invalida" };
+    }
+    const limpio = unaLinea(nombre, 80);
+    if (limpio.length === 0 || idsProductos.has(id)) continue;
+    idsProductos.add(id);
+    const marcaLimpia = typeof marca === "string" ? unaLinea(marca, 40) : "";
+    productos.push({ id, nombre: limpio, marca: marcaLimpia.length > 0 ? marcaLimpia : null });
+  }
+
+  return { ok: true, valor: { imagesBase64: fotos as string[], deviceId: r.deviceId, lista, productos } };
+}
+
+/** Sin saltos de línea: el texto va dentro del mensaje a la IA. */
+function unaLinea(texto: string, max: number): string {
+  return texto.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
 /**
  * Limpia la respuesta de la IA: descarta líneas sin nombre o sin importe válido y
  * anula las relaciones con ids que no estaban en la lista enviada.
  */
-export function validarRespuesta(texto: string, idsLista: string[]): Resultado<RespuestaTicket> {
+export function validarRespuesta(
+  texto: string,
+  idsLista: string[],
+  idsProductos: string[] = [],
+): Resultado<RespuestaTicket> {
   let json: unknown;
   try {
     json = JSON.parse(texto);
@@ -111,9 +154,10 @@ export function validarRespuesta(texto: string, idsLista: string[]): Resultado<R
   if (!Array.isArray(r.lineas)) return { ok: false, error: "respuesta_invalida" };
 
   const ids = new Set(idsLista);
+  const productos = new Set(idsProductos);
   const lineas: LineaTicket[] = [];
   for (const bruta of r.lineas) {
-    const linea = validarLinea(bruta, ids);
+    const linea = validarLinea(bruta, ids, productos);
     if (linea) lineas.push(linea);
     if (lineas.length >= MAX_LINEAS) break;
   }
@@ -146,7 +190,7 @@ function euros(valor: unknown): number | null {
   return Math.round(valor * 100) / 100;
 }
 
-function validarLinea(bruta: unknown, ids: Set<string>): LineaTicket | null {
+function validarLinea(bruta: unknown, ids: Set<string>, productos: Set<string>): LineaTicket | null {
   if (typeof bruta !== "object" || bruta === null) return null;
   const l = bruta as Record<string, unknown>;
 
@@ -168,6 +212,15 @@ function validarLinea(bruta: unknown, ids: Set<string>): LineaTicket | null {
     ? Math.min(1, Math.max(0, l.confianza))
     : 0.5;
 
+  const idProducto = typeof l.idProducto === "string" && productos.has(l.idProducto) ? l.idProducto : null;
+  const confianzaProducto = typeof l.confianzaProducto === "number" && Number.isFinite(l.confianzaProducto)
+    ? Math.min(1, Math.max(0, l.confianzaProducto))
+    : 0.5;
+  const peso = l.pesoKg;
+  const pesoKg = typeof peso === "number" && Number.isFinite(peso) && peso > 0 && peso <= 100
+    ? Math.round(peso * 1000) / 1000
+    : null;
+
   return {
     texto: textoOpcional(l.texto, 80) ?? nombre,
     nombre,
@@ -176,5 +229,9 @@ function validarLinea(bruta: unknown, ids: Set<string>): LineaTicket | null {
     importe,
     idLista,
     confianza: idLista === null ? 0 : confianza,
+    marca: textoOpcional(l.marca, 40),
+    pesoKg,
+    idProducto,
+    confianzaProducto: idProducto === null ? 0 : confianzaProducto,
   };
 }

@@ -6,9 +6,15 @@ import '../utils/normalize_key.dart';
 import 'shopping_list_service.dart';
 
 /// Una línea del ticket tal como queda en la revisión: el usuario puede cambiar
-/// con qué producto de la lista se relaciona y si la guarda en «Del ticket».
+/// con qué producto de la lista y de Mi nevera se relaciona y si la guarda en «Del ticket».
 class TicketReviewLine {
-  TicketReviewLine({required this.linea, this.enLista, this.guardarExtra = true});
+  TicketReviewLine({
+    required this.linea,
+    this.enLista,
+    this.guardarExtra = true,
+    this.producto,
+    this.productoDudoso = false,
+  });
 
   final TicketLine linea;
 
@@ -17,6 +23,33 @@ class TicketReviewLine {
 
   /// Si no estaba en la lista: guardarla en la lista «Del ticket».
   bool guardarExtra;
+
+  /// Producto de Mi nevera al que se asignan la cantidad y el precio. null = no lo tenía.
+  InventoryItem? producto;
+
+  /// La relación con [producto] no es segura (p. ej. el ticket no trae la marca y hay
+  /// varias): la revisión pide confirmarla.
+  bool productoDudoso;
+
+  /// El usuario ha elegido el producto a mano (también «ninguno, es nuevo»).
+  bool productoElegido = false;
+
+  /// Cambio hecho por el usuario en la revisión.
+  void elegirProducto(InventoryItem? item) {
+    producto = item;
+    productoDudoso = false;
+    productoElegido = true;
+  }
+}
+
+/// Producto de Mi nevera para una línea del ticket y si hay dudas.
+class ProductMatch {
+  const ProductMatch(this.producto, {this.dudoso = false});
+
+  final InventoryItem? producto;
+  final bool dudoso;
+
+  static const ninguno = ProductMatch(null);
 }
 
 /// Producto que se propone meter en Mi nevera a partir de una línea del ticket.
@@ -29,6 +62,8 @@ class FridgeEntry {
     required this.cantidad,
     required this.incluir,
     this.claveExistente,
+    this.linea,
+    this.marca,
   }) : _nombreOriginal = nombre;
 
   String nombre;
@@ -39,6 +74,12 @@ class FridgeEntry {
 
   /// Clave del producto que ya está en Mi nevera y que se va a reponer, si lo hay.
   final String? claveExistente;
+
+  /// Posición de la línea del ticket de la que sale.
+  final int? linea;
+
+  /// Marca impresa en el ticket: si el producto es nuevo, se guarda con ella.
+  final String? marca;
   final String _nombreOriginal;
 
   /// Sigue siendo el producto que ya estaba en la nevera (el usuario no le ha cambiado el nombre).
@@ -63,12 +104,63 @@ class TicketService {
   static int _secuencia = 0;
 
   /// Prepara la revisión: resuelve las relaciones que propone la IA contra los
-  /// productos pendientes de la lista. Función pura.
-  static List<TicketReviewLine> revisar(Ticket ticket, List<ShoppingListItem> pendientes) {
+  /// productos pendientes de la lista y asigna cada línea a su producto de Mi nevera
+  /// ([inventario]), usando también los textos de ticket ya aprendidos ([enlaces]). Función pura.
+  static List<TicketReviewLine> revisar(
+    Ticket ticket,
+    List<ShoppingListItem> pendientes, {
+    List<InventoryItem> inventario = const [],
+    Map<String, String> enlaces = const {},
+  }) {
     final porId = {for (final p in pendientes) p.id: p};
     return [
-      for (final l in ticket.lineas) TicketReviewLine(linea: l, enLista: porId[l.idLista]),
+      for (final l in ticket.lineas)
+        () {
+          final enLista = porId[l.idLista];
+          final m = asignarProducto(l, enLista: enLista, inventario: inventario, enlaces: enlaces);
+          return TicketReviewLine(linea: l, enLista: enLista, producto: m.producto, productoDudoso: m.dudoso);
+        }(),
     ];
+  }
+
+  /// Producto de Mi nevera que corresponde a una línea del ticket, aunque no traiga la marca.
+  /// Por orden: lo que el usuario ya confirmó con ese mismo texto, lo que propone la IA, el
+  /// producto de la lista y, por último, el nombre (con la marca si el ticket la trae). Función pura.
+  static ProductMatch asignarProducto(
+    TicketLine l, {
+    ShoppingListItem? enLista,
+    required List<InventoryItem> inventario,
+    Map<String, String> enlaces = const {},
+  }) {
+    if (inventario.isEmpty) return ProductMatch.ninguno;
+    final porClave = {for (final i in inventario) i.key: i};
+
+    final aprendido = porClave[enlaces[normalizeKey(l.texto)]];
+    if (aprendido != null) return ProductMatch(aprendido);
+
+    final deLaIa = porClave[l.claveProducto];
+    if (deLaIa != null) return ProductMatch(deLaIa, dudoso: l.confianzaProducto < 0.6);
+
+    final deLaLista = porClave[enLista?.key];
+    if (deLaLista != null) return ProductMatch(deLaLista);
+
+    final nombres = {normalizeKey(l.nombre), if (enLista != null) nameKeyOf(enLista.key)}..remove('');
+    final candidatos = inventario.where((i) => nombres.contains(nameKeyOf(i.key))).toList();
+    if (candidatos.isEmpty) return ProductMatch.ninguno;
+
+    final marca = l.marca == null ? '' : normalizeKey(l.marca!);
+    if (marca.isNotEmpty) {
+      for (final c in candidatos) {
+        if (c.brand != null && normalizeKey(c.brand!) == marca) return ProductMatch(c);
+      }
+      // Otra marca: es otro producto, salvo que haya uno genérico sin marca.
+      final generico = candidatos.where((c) => c.brand == null || c.brand!.trim().isEmpty).toList();
+      return generico.length == 1 ? ProductMatch(generico.first) : ProductMatch.ninguno;
+    }
+    if (candidatos.length == 1) return ProductMatch(candidatos.first);
+    // Sin marca y con varios: se propone el último que ha entrado en casa, y se pregunta.
+    candidatos.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return ProductMatch(candidatos.first, dudoso: true);
   }
 
   /// Productos de la lista que no aparecen en el ticket. Función pura.
@@ -100,47 +192,67 @@ class TicketService {
   /// línea. Si el producto ya está en la nevera, se repone ese (con su nombre y su sitio).
   /// Lo que no es comida (familia «otros») sale sin marcar. No escribe nada.
   Future<List<FridgeEntry>> proponerNevera(List<TicketReviewLine> lineas) async {
-    final entradas = <FridgeEntry>[];
-    for (final r in lineas) {
-      final l = r.linea;
-      InventoryItem? existente;
-      if (r.enLista != null) existente = await _db.findInventoryByKey(r.enLista!.key);
+    return [for (var i = 0; i < lineas.length; i++) await entradaNevera(lineas[i], i)];
+  }
+
+  /// Entrada de Mi nevera para una línea (la posición [i]). Se vuelve a pedir cuando el
+  /// usuario cambia en la revisión a qué producto corresponde. No escribe nada.
+  Future<FridgeEntry> entradaNevera(TicketReviewLine r, int i) async {
+    final l = r.linea;
+    InventoryItem? existente = r.producto;
+    if (!r.productoElegido) {
+      if (existente == null && r.enLista != null) existente = await _db.findInventoryByKey(r.enLista!.key);
       existente ??= await _unicoPorNombre(normalizeKey(l.nombre));
-      entradas.add(FridgeEntry(
-        nombre: existente?.displayName ?? _mayuscula(l.nombre),
-        categoria: existente?.category ?? l.categoria,
-        ubicacion: existente?.location ?? ubicacionPorDefecto(l.categoria),
-        cantidad: l.cantidad,
-        incluir: existente != null || l.categoria != 'otros',
-        claveExistente: existente?.key,
-      ));
     }
-    return entradas;
+    return FridgeEntry(
+      nombre: existente?.displayName ?? _mayuscula(l.nombre),
+      categoria: existente?.category ?? l.categoria,
+      ubicacion: existente?.location ?? ubicacionPorDefecto(l.categoria),
+      cantidad: l.cantidad,
+      incluir: existente != null || l.categoria != 'otros',
+      claveExistente: existente?.key,
+      linea: i,
+      marca: l.marca == null ? null : _mayuscula(l.marca!.toLowerCase()),
+    );
   }
 
   /// Guarda la revisión confirmada por el usuario:
-  /// - el precio por unidad de cada artículo (por su nombre y por el del producto de la lista);
+  /// - una compra por línea en el historial del producto al que se ha asignado, con la
+  ///   tienda y la fecha del ticket ([fecha], AAAA-MM-DD; si no se leyó, la de hoy);
+  /// - el precio por unidad de cada artículo (por su nombre, su producto y el de la lista),
+  ///   sin pisar un precio más reciente;
+  /// - el texto del ticket queda asociado a su producto para la próxima vez;
   /// - los artículos que no estaban en la lista y siguen elegidos pasan a «Del ticket»;
   /// - si se pasa [nevera] (ticket de la compra de hoy), las entradas marcadas entran en
-  ///   Mi nevera con stock alto.
+  ///   Mi nevera: se suman a lo que ya había y el stock pasa a alto.
   /// La lista de la compra no se toca: marcar lo comprado sigue siendo cosa del usuario.
   Future<TicketSaveResult> guardar({
     required List<TicketReviewLine> lineas,
     required String? comercio,
     required DateTime now,
     List<FridgeEntry>? nevera,
+    String? fecha,
   }) async {
     final ahora = now.toUtc().toIso8601String();
+    final dia = fecha != null && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(fecha) ? fecha : ahora.substring(0, 10);
+    // El precio cuenta desde el día del ticket: uno antiguo no pisa uno más nuevo.
+    final fechaPrecio = dia == ahora.substring(0, 10) ? ahora : '${dia}T12:00:00.000Z';
     final claves = <String>{};
     var extras = 0;
 
     Future<void> precio(String clave, double unidad) async {
       if (clave.isEmpty) return;
       claves.add(clave);
-      await _db.savePrice(KnownPrice(nameKey: clave, unitPrice: unidad, store: comercio, updatedAt: ahora));
+      await _db.savePriceIfNewer(
+        KnownPrice(nameKey: clave, unitPrice: unidad, store: comercio, updatedAt: fechaPrecio),
+      );
     }
 
-    for (final r in lineas) {
+    final enNevera = nevera == null ? null : await _llenarNevera(nevera, ahora, now);
+    final clavePorLinea = enNevera?.clavePorLinea ?? const <int, String>{};
+
+    for (var i = 0; i < lineas.length; i++) {
+      final r = lineas[i];
       final l = r.linea;
       final clave = normalizeKey(l.nombre);
       await precio(clave, l.precioUnidad);
@@ -161,42 +273,81 @@ class TicketService {
         ));
         extras++;
       }
+
+      // Producto de Mi nevera: el que entra ahora o el que se eligió en la revisión.
+      final enCasa = clavePorLinea[i] ?? r.producto?.key;
+      final producto = enCasa ?? enLista?.key ?? clave;
+      if (producto.isEmpty) continue;
+      if (producto != clave) await precio(producto, l.precioUnidad);
+      final textoClave = normalizeKey(l.texto);
+      if (enCasa != null && textoClave.isNotEmpty) {
+        await _db.saveTicketLink(textoClave, enCasa, ahoraIso: ahora);
+      }
+      await _db.savePurchase(Purchase(
+        // Mismo ticket guardado dos veces = mismas compras, no duplicadas.
+        id: ['pu', dia, comercio ?? '', i, textoClave, l.importe.toStringAsFixed(2)].join('|'),
+        productKey: producto,
+        nameKey: nameKeyOf(producto),
+        text: l.texto,
+        brand: l.marca ?? r.producto?.brand,
+        store: comercio,
+        date: dia,
+        quantity: l.cantidad,
+        amount: l.importe,
+        weightKg: l.pesoKg,
+        createdAt: ahora,
+      ));
     }
 
-    final enNevera = nevera == null ? 0 : await _llenarNevera(nevera, ahora, now);
-    return TicketSaveResult(precios: claves.length, extras: extras, nevera: enNevera);
+    return TicketSaveResult(precios: claves.length, extras: extras, nevera: enNevera?.productos ?? 0);
   }
 
-  /// Escribe en Mi nevera las entradas marcadas. Dos líneas del mismo producto suman cantidad.
-  Future<int> _llenarNevera(List<FridgeEntry> entradas, String ahora, DateTime now) async {
-    final porClave = <String, InventoryItem>{};
+  /// Escribe en Mi nevera las entradas marcadas. Lo que ya estaba suma la cantidad comprada
+  /// a la que había; dos líneas del mismo producto también se suman.
+  Future<({int productos, Map<int, String> clavePorLinea})> _llenarNevera(
+    List<FridgeEntry> entradas,
+    String ahora,
+    DateTime now,
+  ) async {
+    final porClave = <String, FridgeEntry>{};
+    final cantidades = <String, int>{};
+    final clavePorLinea = <int, String>{};
     for (final e in entradas) {
       if (!e.incluir) continue;
       final nombre = e.nombre.trim();
       final nombreClave = normalizeKey(nombre);
       if (nombreClave.isEmpty) continue;
+      final marcaClave = e.marca == null ? '' : normalizeKey(e.marca!);
       final clave = e.reponeExistente
           ? e.claveExistente!
-          : (await _unicoPorNombre(nombreClave))?.key ?? nombreClave;
-      final previa = porClave[clave];
-      porClave[clave] = InventoryItem(
+          : marcaClave.isNotEmpty
+              // Con marca en el ticket es ese producto concreto («leche|pascual»).
+              ? identityKey(nombreClave, brandKey: marcaClave)
+              : (await _unicoPorNombre(nombreClave))?.key ?? nombreClave;
+      porClave.putIfAbsent(clave, () => e);
+      cantidades[clave] = (cantidades[clave] ?? 0) + e.cantidad;
+      if (e.linea != null) clavePorLinea[e.linea!] = clave;
+    }
+    for (final MapEntry(key: clave, value: e) in porClave.entries) {
+      final cantidad = cantidades[clave]!;
+      final sumado = await _db.addPurchasedStock(clave, cantidad, location: e.ubicacion, ahoraIso: ahora);
+      if (sumado) continue;
+      await _db.upsertInventoryItem(InventoryItem(
         id: 'inv-${clave.replaceAll(' ', '_')}-${now.microsecondsSinceEpoch}',
         key: clave,
-        displayName: nombre,
+        displayName: e.nombre.trim(),
         category: e.categoria,
         location: e.ubicacion,
-        quantity: e.cantidad + (previa?.quantity ?? 0),
+        quantity: cantidad,
         unit: 'ud',
+        brand: e.reponeExistente ? null : e.marca,
         stock: 'alto',
         lastSeenAt: ahora,
         source: 'ticket',
         updatedAt: ahora,
-      );
+      ));
     }
-    for (final item in porClave.values) {
-      await _db.upsertInventoryItem(item);
-    }
-    return porClave.length;
+    return (productos: porClave.length, clavePorLinea: clavePorLinea);
   }
 
   /// El producto de la nevera con ese nombre, si no hay duda de cuál es:

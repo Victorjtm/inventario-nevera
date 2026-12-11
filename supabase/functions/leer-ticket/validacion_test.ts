@@ -96,3 +96,43 @@ Deno.test("una fecha con otro formato queda en null", () => {
 Deno.test("una respuesta que no es JSON da respuesta_invalida", () => {
   assertEquals(validarRespuesta("esto no es json", []), { ok: false, error: "respuesta_invalida" });
 });
+
+Deno.test("acepta los productos de casa con su marca y limpia los saltos de línea", () => {
+  const r = validarEntrada({
+    ...entradaValida,
+    productos: [
+      { id: "p0", nombre: "Leche\nentera", marca: "Hacendado" },
+      { id: "p1", nombre: "Pan", marca: null },
+      { id: "p1", nombre: "Pan repetido" },
+    ],
+  });
+  if (!r.ok) throw new Error("debería validar");
+  assertEquals(r.valor.productos, [
+    { id: "p0", nombre: "Leche entera", marca: "Hacendado" },
+    { id: "p1", nombre: "Pan", marca: null },
+  ]);
+});
+
+Deno.test("sin productos de casa la lista de productos queda vacía", () => {
+  const r = validarEntrada(entradaValida);
+  if (!r.ok) throw new Error("debería validar");
+  assertEquals(r.valor.productos, []);
+});
+
+Deno.test("conserva marca, peso y relación con un producto de casa enviado", () => {
+  const texto = JSON.stringify({
+    lineas: [
+      { texto: "LECHE SEMI HACENDADO", nombre: "leche semidesnatada", categoria: "lacteos", cantidad: 6, importe: 5.1, idLista: null, confianza: 0, marca: "HACENDADO", pesoKg: null, idProducto: "p0", confianzaProducto: 0.9 },
+      { texto: "PLATANO", nombre: "plátano", categoria: "fruta", cantidad: 1, importe: 1.69, marca: "", pesoKg: 0.8504, idProducto: "inventado", confianzaProducto: 0.9 },
+    ],
+  });
+  const r = validarRespuesta(texto, [], ["p0"]);
+  if (!r.ok) throw new Error("debería validar");
+  assertEquals(r.valor.lineas[0].marca, "HACENDADO");
+  assertEquals(r.valor.lineas[0].idProducto, "p0");
+  assertEquals(r.valor.lineas[0].confianzaProducto, 0.9);
+  assertEquals(r.valor.lineas[1].marca, null);
+  assertEquals(r.valor.lineas[1].pesoKg, 0.85);
+  assertEquals(r.valor.lineas[1].idProducto, null);
+  assertEquals(r.valor.lineas[1].confianzaProducto, 0);
+});

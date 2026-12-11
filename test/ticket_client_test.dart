@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:inventario_nevera/src/models/inventory_item.dart';
 import 'package:inventario_nevera/src/models/shopping_list_item.dart';
 import 'package:inventario_nevera/src/models/ticket.dart';
 import 'package:inventario_nevera/src/services/ticket_client.dart';
@@ -124,5 +125,46 @@ void main() {
       () => _leer(c),
       throwsA(isA<VisionException>().having((e) => e.codigo, 'codigo', 'red')),
     );
+  });
+
+  test('envía los productos de casa con id corto y devuelve la clave del elegido, la marca y el peso', () async {
+    const leche = InventoryItem(
+      id: 'inv-1',
+      key: 'leche|hacendado',
+      displayName: 'Leche',
+      category: 'lacteos',
+      location: 'despensa',
+      brand: 'Hacendado',
+      stock: 'bajo',
+      lastSeenAt: 'x',
+      source: 'scan',
+      updatedAt: 'x',
+    );
+    late Map<String, dynamic> cuerpo;
+    final c = _cliente((req) {
+      cuerpo = jsonDecode(req.body) as Map<String, dynamic>;
+      return http.Response(
+        jsonEncode({
+          'lineas': [
+            {'texto': 'LECHE SEMI', 'nombre': 'leche semidesnatada', 'categoria': 'lacteos', 'cantidad': 6, 'importe': 5.1, 'idProducto': 'p0', 'confianzaProducto': 0.7},
+            {'texto': 'PLATANO', 'nombre': 'plátano', 'categoria': 'fruta', 'cantidad': 1, 'importe': 1.7, 'marca': 'CANARIAS', 'pesoKg': 0.85, 'idProducto': 'p9', 'confianzaProducto': 0.9},
+          ],
+        }),
+        200,
+      );
+    });
+
+    final t = await c.read(fotos: const ['AAAA'], lista: const [], productos: const [leche]);
+
+    expect(cuerpo['productos'], [
+      {'id': 'p0', 'nombre': 'Leche', 'marca': 'Hacendado'},
+    ]);
+    expect(t.lineas[0].claveProducto, 'leche|hacendado');
+    expect(t.lineas[0].confianzaProducto, closeTo(0.7, 0.001));
+    expect(t.lineas[0].marca, isNull);
+    expect(t.lineas[1].claveProducto, isNull); // id que no se envió
+    expect(t.lineas[1].confianzaProducto, 0);
+    expect(t.lineas[1].marca, 'CANARIAS');
+    expect(t.lineas[1].precioKg, closeTo(2.0, 0.001));
   });
 }
