@@ -1,10 +1,15 @@
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app_services.dart';
 import '../models/inventory_item.dart';
 import '../models/shopping_list_item.dart';
+import '../models/ticket.dart';
 import '../services/shopping_list_service.dart';
+import '../services/shopping_pdf_service.dart';
+import '../services/ticket_service.dart';
+import '../utils/format_money.dart';
 import 'edit_product_sheet.dart';
 import '../services/shopping_service.dart';
 
@@ -22,13 +27,16 @@ class PantryScreen extends StatefulWidget {
 const _filtroImprescindibles = '__imprescindibles__';
 
 class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 2, vsync: this);
+  late final TabController _tabs = TabController(length: 3, vsync: this);
   List<InventoryItem> _inventario = [];
   List<ShoppingListItem> _lista = [];
+  List<TicketExtra> _delTicket = [];
+  Map<String, KnownPrice> _precios = {};
   List<ShoppingSuggestion> _sugerencias = [];
   String _categoria = 'todas';
   String _busqueda = '';
   bool _cargando = true;
+  bool _creandoPdf = false;
 
   @override
   void initState() {
@@ -47,10 +55,14 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     final inventario = await db.listInventory();
     final lista = await db.listShopping();
     final sugerencias = widget.services.shopping.suggest(inventario, lista, now: DateTime.now());
+    final delTicket = await db.listTicketExtras();
+    final precios = await db.listPrices();
     if (!mounted) return;
     setState(() {
       _inventario = inventario;
       _lista = lista;
+      _delTicket = delTicket;
+      _precios = precios;
       _sugerencias = sugerencias;
       _cargando = false;
     });
@@ -127,6 +139,37 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     await _cargar();
   }
 
+  Future<void> _delTicketALista(TicketExtra extra) async {
+    final ok = await TicketService(widget.services.db).pasarALista(extra, now: DateTime.now());
+    _mensaje(ok ? '${extra.displayName} añadido a la lista' : '${extra.displayName} ya estaba en la lista');
+    await _cargar();
+  }
+
+  /// Crea el PDF de lo que falta por comprar (sin precios) y abre el menú de compartir,
+  /// desde el que se elige WhatsApp y el contacto.
+  Future<void> _enviarPdf() async {
+    setState(() => _creandoPdf = true);
+    try {
+      final ahora = DateTime.now();
+      final servicio = ShoppingPdfService(
+        fuente: await rootBundle.load('assets/fonts/Roboto-Regular.ttf'),
+        fuenteNegrita: await rootBundle.load('assets/fonts/Roboto-Bold.ttf'),
+      );
+      final bytes = await servicio.crear(_lista, fecha: ahora);
+      final nombre = ShoppingPdfService.nombreArchivo(ahora);
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile.fromData(bytes, mimeType: 'application/pdf', name: nombre)],
+        fileNameOverrides: [nombre],
+        text: 'Lista de la compra',
+      ));
+    } catch (e) {
+      debugPrint('[pdf] error: $e');
+      _mensaje('No se ha podido crear el PDF.');
+    } finally {
+      if (mounted) setState(() => _creandoPdf = false);
+    }
+  }
+
   Future<void> _compartir() async {
     final texto = widget.services.shopping.shareText(_lista);
     await SharePlus.instance.share(ShareParams(text: texto));
@@ -147,6 +190,7 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
           tabs: [
             const Tab(text: 'Mi nevera'),
             Tab(text: 'Lista ($pendientes)'),
+            Tab(text: 'Del ticket (${_delTicket.length})'),
           ],
         ),
       ),
@@ -154,7 +198,7 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
           ? const Center(child: CircularProgressIndicator())
           : TabBarView(
               controller: _tabs,
-              children: [_vistaNevera(), _vistaLista()],
+              children: [_vistaNevera(), _vistaLista(), _vistaDelTicket()],
             ),
     );
   }
@@ -310,6 +354,7 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
       porCategoria.putIfAbsent(i.category, () => []).add(i);
     }
     final categorias = porCategoria.keys.toList()..sort();
+    final estimacion = TicketService.estimar(_lista, _precios);
 
     return Column(
       children: [
@@ -331,6 +376,7 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
                         decoration: it.checked ? TextDecoration.lineThrough : null,
                       ),
                     ),
+                    subtitle: _precioEnLista(it),
                     controlAffinity: ListTileControlAffinity.leading,
                     onChanged: (v) => _marcar(it, v ?? false),
                     secondary: IconButton(
@@ -346,26 +392,138 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
             ],
           ),
         ),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        if (estimacion.conPrecio > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Row(
               children: [
                 Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _lista.any((i) => !i.checked) ? _compartir : null,
-                    icon: const Icon(Icons.share),
-                    label: const Text('Compartir'),
+                  child: Text(
+                    [
+                      'Total estimado (${estimacion.conPrecio} de ${estimacion.productos} con precio)',
+                      if (estimacion.marcado > 0)
+                        'Falta ≈ ${euros(estimacion.pendiente)} · Ya comprado ≈ ${euros(estimacion.marcado)}',
+                    ].join('\n'),
+                    style: const TextStyle(fontSize: 13),
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextButton(
-                    onPressed: _lista.any((i) => i.checked) ? _vaciarComprados : null,
-                    child: const Text('Vaciar comprados'),
+                Text('≈ ${euros(estimacion.total)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+              ],
+            ),
+          ),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _lista.any((i) => !i.checked) && !_creandoPdf ? _enviarPdf : null,
+                    icon: _creandoPdf
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.picture_as_pdf),
+                    label: const Text('Enviar la lista en PDF'),
                   ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _lista.any((i) => !i.checked) ? _compartir : null,
+                        icon: const Icon(Icons.share),
+                        label: const Text('Compartir texto'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextButton(
+                        onPressed: _lista.any((i) => i.checked) ? _vaciarComprados : null,
+                        child: const Text('Vaciar comprados'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Último precio pagado por el producto, si se conoce por algún ticket.
+  Widget? _precioEnLista(ShoppingListItem it) {
+    final p = TicketService.precioDe(it.key, _precios);
+    if (p == null) return null;
+    final importe = euros(p.unitPrice * it.quantity);
+    return Text(p.store == null ? '≈ $importe' : '≈ $importe · ${p.store}');
+  }
+
+  // ------------------------------------------------------------------ Del ticket
+
+  /// Lo comprado según los tickets que no estaba en la lista, por si interesa apuntarlo.
+  Widget _vistaDelTicket() {
+    if (_delTicket.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Aquí aparece lo que compras y no estaba en tu lista. '
+            'Lee un ticket de compra desde el inicio.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    return Column(
+      children: [
+        Expanded(
+          child: ListView.separated(
+            itemCount: _delTicket.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (_, i) {
+              final e = _delTicket[i];
+              return ListTile(
+                title: Text(e.displayName),
+                subtitle: Text([
+                  if (e.unitPrice != null) euros(e.unitPrice!),
+                  if (e.quantity > 1) '${e.quantity} ud',
+                  _nombreCategoria(e.category),
+                  if (e.store != null) e.store!,
+                ].join(' · ')),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => _delTicketALista(e),
+                      child: const Text('+ Lista'),
+                    ),
+                    IconButton(
+                      tooltip: 'Quitar',
+                      icon: const Icon(Icons.close),
+                      onPressed: () async {
+                        await widget.services.db.deleteTicketExtra(e.id);
+                        await _cargar();
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: TextButton(
+              onPressed: () async {
+                await widget.services.db.clearTicketExtras();
+                await _cargar();
+              },
+              child: const Text('Vaciar esta lista'),
             ),
           ),
         ),

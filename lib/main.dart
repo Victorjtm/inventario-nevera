@@ -9,6 +9,7 @@ import 'src/app_services.dart';
 import 'src/config.dart';
 import 'src/data/inventory_db.dart';
 import 'src/services/recipe_client.dart';
+import 'src/services/ticket_client.dart';
 import 'src/services/vision_client.dart';
 import 'src/ui/home_screen.dart';
 
@@ -35,6 +36,11 @@ Future<void> main() async {
       deviceId: deviceId,
     ),
     recipes: RecipeClient(
+      baseUrl: kApiBase,
+      anonKey: kAnonKey,
+      deviceId: deviceId,
+    ),
+    tickets: TicketClient(
       baseUrl: kApiBase,
       anonKey: kAnonKey,
       deviceId: deviceId,

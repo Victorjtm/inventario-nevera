@@ -29,3 +29,9 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - Recetas con lo que hay, modo cocinar y recetas guardadas.
 - Límites diarios de uso por dispositivo en Supabase.
 - Primer commit en git (repositorio privado `Victorjtm/inventario-nevera`).
+
+### Ticket de compra (rama `ticket-compra`)
+- `supabase/functions/leer-ticket` (desplegada): Gemini lee de 1 a 6 fotos del mismo ticket (trozos de arriba abajo, sin repetir el solape), extrae artículo y precio y relaciona cada línea con la lista de la compra (por significado; devuelve `idLista` y `confianza`). Límite: 10 tickets al día (`uso_diario_tipo`, tipo `tickets`; no necesita migración).
+- App: `ticket_screen` (fotos, revisión y guardar), `ticket_client`, `ticket_service`, `models/ticket.dart`. `ImagePrepService.ticket()` envía cada foto a 1600 px.
+- Dos modos: «Ticket anterior» solo guarda precios y «Del ticket»; «Compra de hoy» además propone qué entra en Mi nevera (lista editable, nada se escribe sin confirmar). En ningún modo se marca la lista como comprada: el tick es siempre manual.
+- SQLite v5: `prices` (último precio por nombre) y `ticket_extras` (lista «Del ticket»: lo comprado que no estaba en la lista). `pantry_screen` muestra el precio y el coste estimado en la lista, y la pestaña «Del ticket».

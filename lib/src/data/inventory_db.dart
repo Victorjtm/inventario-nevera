@@ -6,6 +6,7 @@ import '../models/inventory_item.dart';
 import '../models/recipe.dart';
 import '../models/scan_session.dart';
 import '../models/shopping_list_item.dart';
+import '../models/ticket.dart';
 
 /// Base de datos local (SQLite vía sqflite).
 class InventoryDb {
@@ -13,7 +14,7 @@ class InventoryDb {
 
   final Database _db;
 
-  static const int schemaVersion = 4;
+  static const int schemaVersion = 5;
 
   /// Abre (o crea) la base. En tests se pasa una [factory] en memoria.
   static Future<InventoryDb> open({
@@ -41,6 +42,10 @@ class InventoryDb {
           // v4: recetas guardadas en el móvil.
           if (antigua < 4) {
             await _crearTablaRecetas(db);
+          }
+          // v5: precios leídos de los tickets y lista «Del ticket».
+          if (antigua < 5) {
+            await _crearTablasTicket(db);
           }
         },
       ),
@@ -97,6 +102,63 @@ class InventoryDb {
       )
     ''');
     await db.execute('CREATE INDEX IF NOT EXISTS recipes_created ON recipes(created_at)');
+  }
+
+  /// Guarda el último precio pagado por un producto (crea o reemplaza por nombre).
+  Future<void> savePrice(KnownPrice precio) async {
+    await _db.insert('prices', precio.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// Últimos precios conocidos, por nombre normalizado.
+  Future<Map<String, KnownPrice>> listPrices() async {
+    final rows = await _db.query('prices');
+    return {for (final p in rows.map(KnownPrice.fromRow)) p.nameKey: p};
+  }
+
+  /// Guarda un producto en «Del ticket». Si ya había uno con la misma clave, lo sustituye.
+  Future<void> saveTicketExtra(TicketExtra extra) async {
+    await _db.transaction((txn) async {
+      await txn.delete('ticket_extras', where: 'key = ?', whereArgs: [extra.key]);
+      await txn.insert('ticket_extras', extra.toRow());
+    });
+  }
+
+  /// Lista «Del ticket»: lo comprado que no estaba en la lista, lo más reciente primero.
+  Future<List<TicketExtra>> listTicketExtras() async {
+    final rows = await _db.query('ticket_extras', orderBy: 'created_at DESC, display_name');
+    return rows.map(TicketExtra.fromRow).toList();
+  }
+
+  Future<void> deleteTicketExtra(String id) async {
+    await _db.delete('ticket_extras', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> clearTicketExtras() async {
+    await _db.delete('ticket_extras');
+  }
+
+  static Future<void> _crearTablasTicket(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS prices (
+        name_key TEXT PRIMARY KEY,
+        unit_price REAL NOT NULL,
+        store TEXT,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS ticket_extras (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        unit_price REAL,
+        store TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS ticket_extras_key ON ticket_extras(key)');
   }
 
   /// Inserta un producto. Falla si ya existe otro con la misma `key`.
@@ -316,5 +378,6 @@ class InventoryDb {
     ''');
     await db.execute('CREATE INDEX aliases_key ON aliases(key)');
     await _crearTablaRecetas(db);
+    await _crearTablasTicket(db);
   }
 }

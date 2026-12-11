@@ -42,6 +42,7 @@ dependencies:
   http: ^1.6.0
   shared_preferences: ^2.5.6
   share_plus: ^13.3.1
+  pdf: ^3.13.1
 
 dev_dependencies:
   flutter_test:
@@ -66,6 +67,11 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Roboto (Apache 2.0, del SDK de Flutter) para el PDF de la lista: admite cualquier carácter.
+  assets:
+    - assets/fonts/Roboto-Regular.ttf
+    - assets/fonts/Roboto-Bold.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

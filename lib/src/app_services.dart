@@ -5,6 +5,7 @@ import 'services/recipe_client.dart';
 import 'services/inventory_service.dart';
 import 'services/reconcile_service.dart';
 import 'services/shopping_service.dart';
+import 'services/ticket_client.dart';
 import 'services/vision_client.dart';
 
 /// Servicios que comparten las pantallas. Se crean una vez en main().
@@ -13,7 +14,9 @@ class AppServices {
     required this.db,
     required this.vision,
     required this.recipes,
+    required this.tickets,
     this.prep = const ImagePrepService(),
+    this.ticketPrep = const ImagePrepService.ticket(),
     this.reconcile = const ReconcileService(),
     this.shopping = const ShoppingService(),
     this.cooking = const CookingSettings(),
@@ -23,8 +26,10 @@ class AppServices {
   final InventoryService inventory;
   final VisionClient vision;
   final RecipeClient recipes;
+  final TicketClient tickets;
   final CookingSettings cooking;
   final ImagePrepService prep;
+  final ImagePrepService ticketPrep;
   final ReconcileService reconcile;
   final ShoppingService shopping;
 }

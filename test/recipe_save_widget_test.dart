@@ -3,6 +3,7 @@ import 'package:inventario_nevera/src/app_services.dart';
 import 'package:inventario_nevera/src/data/inventory_db.dart';
 import 'package:inventario_nevera/src/models/recipe.dart';
 import 'package:inventario_nevera/src/services/recipe_client.dart';
+import 'package:inventario_nevera/src/services/ticket_client.dart';
 import 'package:inventario_nevera/src/services/vision_client.dart';
 import 'package:inventario_nevera/src/ui/recipe_detail_screen.dart';
 import 'package:material_ui/material_ui.dart';
@@ -49,6 +50,7 @@ void main() {
       db: db,
       vision: VisionClient(baseUrl: 'x', anonKey: 'k', deviceId: 'dispositivo-prueba'),
       recipes: RecipeClient(baseUrl: 'x', anonKey: 'k', deviceId: 'dispositivo-prueba'),
+      tickets: TicketClient(baseUrl: 'x', anonKey: 'k', deviceId: 'dispositivo-prueba'),
     );
 
     await tester.pumpWidget(MaterialApp(
@@ -86,6 +88,7 @@ void main() {
       db: db,
       vision: VisionClient(baseUrl: 'x', anonKey: 'k', deviceId: 'dispositivo-prueba'),
       recipes: RecipeClient(baseUrl: 'x', anonKey: 'k', deviceId: 'dispositivo-prueba'),
+      tickets: TicketClient(baseUrl: 'x', anonKey: 'k', deviceId: 'dispositivo-prueba'),
     );
 
     // Una pantalla de inicio con un botón que abre la receta, para poder volver atrás.

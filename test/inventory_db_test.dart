@@ -32,10 +32,10 @@ void main() {
     await db.close();
   });
 
-  test('crea las 4 tablas de la especificación', () async {
+  test('crea las tablas de la especificación', () async {
     expect(
       await db.tablas(),
-      ['aliases', 'inventory', 'recipes', 'scans', 'shopping'],
+      ['aliases', 'inventory', 'prices', 'recipes', 'scans', 'shopping', 'ticket_extras'],
     );
   });
 

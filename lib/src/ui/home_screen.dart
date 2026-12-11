@@ -7,6 +7,7 @@ import 'cook_screen.dart';
 import 'pantry_screen.dart';
 import 'saved_recipes_screen.dart';
 import 'review_screen.dart';
+import 'ticket_screen.dart';
 
 /// Inicio: escanear, ver la nevera y retomar una revisión pendiente.
 class HomeScreen extends StatefulWidget {
@@ -65,6 +66,12 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () => _ir(PantryScreen(services: widget.services)),
             icon: const Icon(Icons.kitchen),
             label: const Text('Mi nevera y la lista de la compra'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => _ir(TicketScreen(services: widget.services)),
+            icon: const Icon(Icons.receipt_long),
+            label: const Text('Leer un ticket de compra'),
           ),
           const SizedBox(height: 12),
           FilledButton.tonalIcon(
