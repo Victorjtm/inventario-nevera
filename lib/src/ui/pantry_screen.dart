@@ -297,6 +297,8 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
 
   Widget _filaNevera(InventoryItem it) {
     final necesitaCompra = it.stock == 'bajo' || it.stock == 'agotado';
+    // Último precio pagado (el del ticket más reciente), por unidad.
+    final precio = TicketService.precioDe(it.key, _precios);
     final fila = ListTile(
       onTap: () => _editar(it),
       leading: CircleAvatar(radius: 6, backgroundColor: _colorStock(it.stock)),
@@ -309,6 +311,7 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
         if (it.detail != null) it.detail!,
         _nombreCategoria(it.category),
         kNiveles[it.stock] ?? it.stock,
+        if (precio != null) '${euros(precio.unitPrice)}${precio.store == null ? '' : ' en ${precio.store}'}',
       ].join(' · ')),
       trailing: necesitaCompra
           ? OutlinedButton(
