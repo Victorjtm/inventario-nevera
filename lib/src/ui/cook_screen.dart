@@ -23,6 +23,9 @@ class _CookScreenState extends State<CookScreen> {
   bool _soloLoQueTengo = true;
   bool _usarOlla = false;
   bool _cargando = false;
+
+  /// Qué se está pidiendo («tipos», «proponer» o «plato»): para el indicador de carga.
+  String? _modoCargando;
   final _plato = TextEditingController();
 
   @override
@@ -63,7 +66,8 @@ class _CookScreenState extends State<CookScreen> {
     await widget.services.cooking.setSoloLoQueTengo(v);
   }
 
-  Future<void> _buscar({required bool conPlato}) async {
+  Future<void> _buscar({required bool conPlato, bool porTipo = false}) async {
+    final modo = conPlato ? 'plato' : (porTipo ? 'tipos' : 'proponer');
     final plato = _plato.text.trim();
     if (conPlato && plato.length < 3) {
       _mensaje('Escribe el plato que quieres hacer.');
@@ -72,19 +76,24 @@ class _CookScreenState extends State<CookScreen> {
 
     final nevera = await widget.services.db.listInventory();
     final inventario = inventarioParaIA(nevera);
-    if (!conPlato && _soloLoQueTengo && inventario.isEmpty) {
-      _mensaje('Tu nevera está vacía. Escanea primero o desactiva «Solo con lo que tengo».');
+    // Las ideas salen siempre de la nevera; un plato concreto, solo si está el tick.
+    if ((!conPlato || _soloLoQueTengo) && inventario.isEmpty) {
+      _mensaje('Tu nevera está vacía. Escanea primero la nevera'
+          '${conPlato ? ' o quita «Solo con lo que tengo»' : ''}.');
       return;
     }
 
     final basicos = await widget.services.cooking.basicos();
-    setState(() => _cargando = true);
+    setState(() {
+      _cargando = true;
+      _modoCargando = modo;
+    });
     try {
       final recetas = await widget.services.recipes.buscar(RecipeRequest(
-        modo: conPlato ? 'plato' : 'proponer',
+        modo: modo,
         plato: conPlato ? plato : null,
         comensales: _comensales,
-        soloLoQueTengo: !conPlato && _soloLoQueTengo,
+        soloLoQueTengo: _soloLoQueTengo,
         inventario: inventario,
         basicos: basicos,
         utensilio: _usarOlla ? CookingSettings.nombreOlla : null,
@@ -95,31 +104,52 @@ class _CookScreenState extends State<CookScreen> {
         recetas,
         nevera,
         basicos: basicos.toSet(),
-        soloLoQueTengo: !conPlato && _soloLoQueTengo,
+        soloLoQueTengo: _soloLoQueTengo,
       );
 
-      setState(() => _cargando = false);
+      setState(() {
+        _cargando = false;
+        _modoCargando = null;
+      });
       if (conPlato && marcadas.isNotEmpty) {
         await Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => RecipeDetailScreen(services: widget.services, receta: marcadas.first),
         ));
       } else if (marcadas.isEmpty) {
-        _mensaje(_soloLoQueTengo && !conPlato
-            ? 'No hay recetas solo con lo que tienes. Prueba a desactivar «Solo con lo que tengo».'
-            : 'No he encontrado recetas. Prueba con otro plato.');
+        _mensaje(switch ((conPlato, _soloLoQueTengo)) {
+          (true, true) => 'No se puede hacer «$plato» solo con lo que tienes. '
+              'Quita «Solo con lo que tengo» para ver la receta y lo que falta.',
+          (true, false) => 'No he encontrado esa receta. Prueba a escribirla de otra forma.',
+          (false, true) => 'No hay recetas solo con lo que tienes. Quita «Solo con lo que tengo» '
+              'para ver recetas a las que les falte algo.',
+          (false, false) => 'No he encontrado recetas. Reintenta.',
+        });
       } else {
         await Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => RecipeListScreen(
             services: widget.services,
             recetas: marcadas,
             soloLoQueTengo: _soloLoQueTengo,
+            porTipo: porTipo,
           ),
         ));
       }
     } on VisionException catch (e) {
       if (!mounted) return;
-      setState(() => _cargando = false);
+      setState(() {
+        _cargando = false;
+        _modoCargando = null;
+      });
       _mensaje(_mensajeReceta(e.codigo));
+    } catch (e, pila) {
+      // Cualquier otro fallo no debe dejar la pantalla cargando para siempre.
+      debugPrint('[recetas] error: $e\n$pila');
+      if (!mounted) return;
+      setState(() {
+        _cargando = false;
+        _modoCargando = null;
+      });
+      _mensaje(_mensajeReceta('desconocido'));
     }
   }
 
@@ -172,8 +202,11 @@ class _CookScreenState extends State<CookScreen> {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Solo con lo que tengo'),
-            subtitle: const Text('Sin comprar nada. Desactívalo si puedes bajar a comprar.'),
+            secondary: const Icon(Icons.kitchen),
+            title: const Text('Solo con lo que tengo en la nevera'),
+            subtitle: Text(_soloLoQueTengo
+                ? 'Sin comprar nada. Vale para todas las búsquedas de abajo.'
+                : 'Puede faltar algo: te lo indica y lo puedes añadir a la lista.'),
             value: _soloLoQueTengo,
             onChanged: _cargando ? null : _cambiarSoloTengo,
           ),
@@ -190,37 +223,74 @@ class _CookScreenState extends State<CookScreen> {
                     await widget.services.cooking.setUsarOlla(v);
                   },
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
+          Text('Buscar una receta', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
           Card(
-            child: ListTile(
-              leading: const Icon(Icons.auto_awesome),
-              title: const Text('Con lo que tengo'),
-              subtitle: const Text('Recetas a partir de tu nevera'),
-              trailing: _cargando ? const CircularProgressIndicator(strokeWidth: 2) : null,
-              onTap: _cargando ? null : () => _buscar(conPlato: false),
-            ),
-          ),
-          Card(
-            margin: const EdgeInsets.only(top: 8),
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('Quiero hacer…', style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
                   TextField(
                     controller: _plato,
                     enabled: !_cargando,
-                    decoration: const InputDecoration(hintText: 'por ejemplo, sopa casera'),
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _cargando ? null : _buscar(conPlato: true),
+                    decoration: const InputDecoration(
+                      labelText: '¿Qué quieres hacer?',
+                      hintText: 'por ejemplo, sopa casera o algo con pollo al horno',
+                    ),
                   ),
                   const SizedBox(height: 8),
-                  FilledButton(
+                  Text(
+                    _modoCargando == 'plato'
+                        ? 'Preparando la receta… puede tardar hasta un minuto.'
+                        : _soloLoQueTengo
+                            ? 'La adapta a lo que tienes en la nevera.'
+                            : 'La receta normal; te dice lo que te falta.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
                     onPressed: _cargando ? null : () => _buscar(conPlato: true),
-                    child: const Text('Buscar receta'),
+                    icon: _modoCargando == 'plato'
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.search),
+                    label: const Text('Buscar receta'),
                   ),
                 ],
               ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text('Ideas con lo que tengo', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.auto_awesome),
+              title: const Text('Recetas variadas'),
+              subtitle: Text(_modoCargando == 'proponer'
+                  ? 'Preparando… puede tardar hasta un minuto.'
+                  : 'De 3 a 5 recetas a partir de tu nevera'),
+              trailing: _modoCargando == 'proponer'
+                  ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.chevron_right),
+              onTap: _cargando ? null : () => _buscar(conPlato: false),
+            ),
+          ),
+          Card(
+            margin: const EdgeInsets.only(top: 8),
+            child: ListTile(
+              leading: const Icon(Icons.local_dining),
+              title: const Text('Recetas por calorías'),
+              subtitle: Text(_modoCargando == 'tipos'
+                  ? 'Preparando… puede tardar hasta un minuto.'
+                  : '2 ligeras, 2 equilibradas y 2 contundentes'),
+              trailing: _modoCargando == 'tipos'
+                  ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.chevron_right),
+              onTap: _cargando ? null : () => _buscar(conPlato: false, porTipo: true),
             ),
           ),
           const SizedBox(height: 12),

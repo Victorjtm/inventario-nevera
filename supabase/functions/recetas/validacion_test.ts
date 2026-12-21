@@ -127,3 +127,34 @@ Deno.test("una cantidad negativa descarta el ingrediente", () => {
   if (!r.ok) throw new Error("debería validar");
   assertEquals(r.valor[0].ingredientes.map((i) => i.nombreGenerico), ["b"]);
 });
+
+function recetaCon(titulo: string, kcalRacion?: unknown) {
+  return {
+    titulo, resumen: "Casera", comensales: 2, dificultad: "facil", kcalRacion,
+    ingredientes: [{ nombre: "cebolla", nombreGenerico: "cebolla", familia: "verdura", cantidad: 1, unidad: "ud" }],
+    pasos: [{ texto: "Pica la cebolla.", minutos: 5 }],
+  };
+}
+
+Deno.test("acepta el modo tipos y rechaza modos desconocidos", () => {
+  assertEquals(validarEntrada({ ...base, modo: "tipos" }).ok, true);
+  assertEquals(validarEntrada({ ...base, modo: "dieta" }).ok, false);
+});
+
+Deno.test("modo tipos: hasta 6 recetas; proponer sigue en 5", () => {
+  const texto = JSON.stringify({ recetas: Array.from({ length: 8 }, (_, i) => recetaCon(`R${i}`, 300 + i * 100)) });
+  const tipos = validarRespuesta(texto, "tipos");
+  const proponer = validarRespuesta(texto, "proponer");
+  if (!tipos.ok || !proponer.ok) throw new Error("debería validar");
+  assertEquals(tipos.valor.length, 6);
+  assertEquals(proponer.valor.length, 5);
+});
+
+Deno.test("kcalRacion: entero razonable o null", () => {
+  const texto = JSON.stringify({
+    recetas: [recetaCon("A", 450), recetaCon("B", 12), recetaCon("C", 520.5), recetaCon("D")],
+  });
+  const r = validarRespuesta(texto, "tipos");
+  if (!r.ok) throw new Error("debería validar");
+  assertEquals(r.valor.map((x) => x.kcalRacion), [450, null, null, null]);
+});

@@ -62,6 +62,17 @@ void main() {
       expect(IngredientMatcher.esBasico('sal', {'sal'}), isTrue);
       expect(IngredientMatcher.loTienes('sal', []), isFalse);
     });
+
+    test('el ingrediente genérico está dentro del nombre del producto: lo tienes', () {
+      expect(IngredientMatcher.loTienes('atún', [_prod('atun en aceite')]), isTrue);
+      expect(IngredientMatcher.loTienes('leche', [_prod('leche semidesnatada|pascual')]), isTrue);
+      expect(IngredientMatcher.loTienes('tomates', [_prod('tomate frito')]), isTrue);
+    });
+
+    test('un producto más genérico no cubre un ingrediente más concreto', () {
+      expect(IngredientMatcher.loTienes('leche de coco', [_prod('leche')]), isFalse);
+      expect(IngredientMatcher.loTienes('pan rallado', [_prod('pan')]), isFalse);
+    });
   });
 
   group('RecipeScaler', () {

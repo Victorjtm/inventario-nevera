@@ -13,6 +13,10 @@ export const DIFICULTADES = ["facil", "media", "dificil"] as const;
 export const MAX_INVENTARIO = 150;
 export const MAX_BASICOS = 30;
 export const MAX_RECETAS = 5;
+/** Modo «tipos»: dos ligeras, dos equilibradas y dos contundentes. */
+export const MAX_RECETAS_TIPOS = 6;
+export const MODOS = ["proponer", "plato", "tipos"] as const;
+export type Modo = (typeof MODOS)[number];
 export const MAX_INGREDIENTES = 30;
 export const MAX_PASOS = 20;
 
@@ -20,7 +24,7 @@ export type Familia = (typeof FAMILIAS)[number];
 export type Unidad = (typeof UNIDADES)[number];
 
 export interface EntradaRecetas {
-  modo: "proponer" | "plato";
+  modo: Modo;
   plato: string | null;
   comensales: number;
   soloLoQueTengo: boolean;
@@ -55,6 +59,8 @@ export interface RecetaSalida {
   pasos: PasoReceta[];
   adaptadaUtensilio: boolean;
   notaUtensilio: string | null;
+  /** Calorías estimadas por ración (orientativas). */
+  kcalRacion: number | null;
 }
 
 export type Resultado<T> = { ok: true; valor: T } | { ok: false; error: string };
@@ -69,7 +75,8 @@ export function validarEntrada(raw: unknown): Resultado<EntradaRecetas> {
   if (typeof raw !== "object" || raw === null) return { ok: false, error: "entrada_invalida" };
   const r = raw as Record<string, unknown>;
 
-  if (r.modo !== "proponer" && r.modo !== "plato") return { ok: false, error: "entrada_invalida" };
+  if (!MODOS.includes(r.modo as Modo)) return { ok: false, error: "entrada_invalida" };
+  const modo = r.modo as Modo;
 
   let plato: string | null = null;
   if (r.modo === "plato") {
@@ -114,7 +121,7 @@ export function validarEntrada(raw: unknown): Resultado<EntradaRecetas> {
   return {
     ok: true,
     valor: {
-      modo: r.modo,
+      modo,
       plato,
       comensales: r.comensales as number,
       soloLoQueTengo: r.soloLoQueTengo,
@@ -127,7 +134,7 @@ export function validarEntrada(raw: unknown): Resultado<EntradaRecetas> {
 }
 
 /** Limpia la respuesta de la IA. Descarta lo que no cumple el esquema. */
-export function validarRespuesta(textoJson: string, modo: "proponer" | "plato"): Resultado<RecetaSalida[]> {
+export function validarRespuesta(textoJson: string, modo: Modo): Resultado<RecetaSalida[]> {
   let json: unknown;
   try {
     json = JSON.parse(textoJson);
@@ -138,7 +145,7 @@ export function validarRespuesta(textoJson: string, modo: "proponer" | "plato"):
   const lista = (json as Record<string, unknown>).recetas;
   if (!Array.isArray(lista)) return { ok: false, error: "respuesta_invalida" };
 
-  const limite = modo === "plato" ? 1 : MAX_RECETAS;
+  const limite = modo === "plato" ? 1 : modo === "tipos" ? MAX_RECETAS_TIPOS : MAX_RECETAS;
   const recetas: RecetaSalida[] = [];
   for (const bruta of lista) {
     const receta = validarReceta(bruta);
@@ -196,6 +203,10 @@ function validarReceta(bruta: unknown): RecetaSalida | null {
     pasos,
     adaptadaUtensilio: r.adaptadaUtensilio === true,
     notaUtensilio: texto(r.notaUtensilio, 300),
+    // Una ración de comida casera: menos de 30 o más de 3000 kcal es un error.
+    kcalRacion: Number.isInteger(r.kcalRacion) && (r.kcalRacion as number) >= 30 && (r.kcalRacion as number) <= 3000
+      ? (r.kcalRacion as number)
+      : null,
   };
 }
 

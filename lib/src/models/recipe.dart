@@ -89,7 +89,11 @@ class Recipe {
     this.utensilio,
     this.adaptadaUtensilio = false,
     this.notaUtensilio,
+    this.kcalRacion,
   });
+
+  /// Calorías por ración estimadas por la IA (orientativas). null en recetas antiguas.
+  final int? kcalRacion;
 
   /// Aparato con el que se pidió la receta (p. ej. la olla GM), si se pidió.
   final String? utensilio;
@@ -132,12 +136,14 @@ class Recipe {
         utensilio: utensilio,
         adaptadaUtensilio: adaptadaUtensilio,
         notaUtensilio: notaUtensilio,
+        kcalRacion: kcalRacion,
       );
 
   Map<String, Object?> toJson() => {
         'utensilio': utensilio,
         'adaptadaUtensilio': adaptadaUtensilio,
         'notaUtensilio': notaUtensilio,
+        'kcalRacion': kcalRacion,
         'id': id,
         'titulo': titulo,
         'resumen': resumen,
@@ -168,5 +174,6 @@ class Recipe {
         utensilio: json['utensilio'] as String?,
         adaptadaUtensilio: json['adaptadaUtensilio'] as bool? ?? false,
         notaUtensilio: json['notaUtensilio'] as String?,
+        kcalRacion: (json['kcalRacion'] as num?)?.round(),
       );
 }

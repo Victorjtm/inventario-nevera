@@ -192,6 +192,12 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
               if (r.tiempoMinutos != null) Text('${r.tiempoMinutos} min'),
             ],
           ),
+          if (r.kcalRacion != null)
+            Text(
+              '≈ ${r.kcalRacion} kcal por ración · ${TipoCalorico.de(r.kcalRacion)!.singular}'
+              ' (estimación orientativa)',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           const SizedBox(height: 12),
           Text('Ingredientes', style: Theme.of(context).textTheme.titleMedium),
           for (final i in r.ingredientes)

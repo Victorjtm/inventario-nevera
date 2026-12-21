@@ -22,7 +22,8 @@ class RecipeRequest {
   /// Aparato con el que se quiere cocinar (p. ej. la olla GM). null = cocina normal.
   final String? utensilio;
 
-  /// «proponer» (recetas con lo que hay) o «plato» (una receta de un plato concreto).
+  /// «proponer» (recetas con lo que hay), «tipos» (dos ligeras, dos equilibradas y dos
+  /// contundentes, con sus calorías) o «plato» (una receta de un plato concreto).
   final String modo;
   final String? plato;
   final int comensales;
@@ -62,7 +63,8 @@ class RecipeClient {
     required this.anonKey,
     required this.deviceId,
     http.Client? client,
-    this.timeout = const Duration(seconds: 40),
+    // El servidor puede tardar hasta 105 s si el primer modelo va lento y pasa al de reserva.
+    this.timeout = const Duration(seconds: 120),
   }) : _client = client ?? http.Client();
 
   final String baseUrl;
@@ -149,6 +151,7 @@ class RecipeClient {
       utensilio: utensilio,
       adaptadaUtensilio: utensilio != null && r['adaptadaUtensilio'] == true,
       notaUtensilio: r['notaUtensilio'] as String?,
+      kcalRacion: (r['kcalRacion'] as num?)?.round(),
     );
   }
 }

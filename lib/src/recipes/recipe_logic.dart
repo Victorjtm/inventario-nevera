@@ -3,8 +3,8 @@ import '../models/recipe.dart';
 import '../utils/levenshtein.dart';
 import '../utils/normalize_key.dart';
 
-/// Decide si un ingrediente «lo tienes»: solo mira si hay un producto con ese nombre que no esté agotado.
-/// No compara cantidades. La marca no cuenta.
+/// Decide si un ingrediente «lo tienes»: solo mira si hay un producto con ese nombre (o uno más
+/// concreto: «atún» → «atun en aceite») que no esté agotado. No compara cantidades. La marca no cuenta.
 class IngredientMatcher {
   const IngredientMatcher._();
 
@@ -20,9 +20,18 @@ class IngredientMatcher {
           levenshtein(clave, nombreProducto) <= 2) {
         return true;
       }
+      // La receta pide «atún» y en casa hay «atun en aceite»: todas las palabras del
+      // ingrediente están en el producto. Al revés no («leche» no cubre «leche de coco»).
+      final delIngrediente = _palabras(clave);
+      if (delIngrediente.isNotEmpty && _palabras(nombreProducto).containsAll(delIngrediente)) return true;
     }
     return false;
   }
+
+  static const _sinSignificado = {'de', 'del', 'la', 'el', 'los', 'las', 'con', 'en', 'y', 'al', 'a'};
+
+  static Set<String> _palabras(String nombreNormalizado) =>
+      nombreNormalizado.split(' ').where((w) => w.isNotEmpty && !_sinSignificado.contains(w)).toSet();
 
   /// Básico: su nombre normalizado está en la lista de básicos (también normalizada).
   static bool esBasico(String nombreGenerico, Set<String> basicosNormalizados) =>
@@ -110,5 +119,50 @@ class RecipeRanker {
       return ta.compareTo(tb);
     });
     return filtradas;
+  }
+}
+
+/// Tipo de receta según las calorías de una ración.
+enum TipoCalorico {
+  ligera('Ligeras', 'ligera', 'Menos de 400 kcal por ración'),
+  equilibrada('Equilibradas', 'equilibrada', 'Entre 400 y 650 kcal por ración'),
+  contundente('Contundentes', 'contundente', 'Más de 650 kcal por ración');
+
+  const TipoCalorico(this.titulo, this.singular, this.descripcion);
+
+  final String titulo;
+
+  /// «ligera», para «≈ 280 kcal por ración · ligera».
+  final String singular;
+  final String descripcion;
+
+  /// Lo decide el móvil con límites fijos, no la IA: así una receta de 700 kcal
+  /// nunca sale como ligera. null si no se conocen las calorías.
+  static TipoCalorico? de(int? kcalRacion) {
+    if (kcalRacion == null) return null;
+    if (kcalRacion < 400) return ligera;
+    if (kcalRacion <= 650) return equilibrada;
+    return contundente;
+  }
+
+  /// Recetas agrupadas por tipo, en orden ligera → equilibrada → contundente; dentro de
+  /// cada grupo, primero las que necesitan comprar menos y luego las de menos calorías.
+  /// Las que no traen calorías van aparte, con clave null, al final.
+  static Map<TipoCalorico?, List<Recipe>> agrupar(List<Recipe> recetas) {
+    final grupos = <TipoCalorico?, List<Recipe>>{
+      for (final t in TipoCalorico.values) t: [],
+      null: [],
+    };
+    for (final r in recetas) {
+      grupos[de(r.kcalRacion)]!.add(r);
+    }
+    for (final g in grupos.values) {
+      g.sort((a, b) {
+        final f = a.faltan.compareTo(b.faltan);
+        return f != 0 ? f : (a.kcalRacion ?? 0).compareTo(b.kcalRacion ?? 0);
+      });
+    }
+    grupos.removeWhere((_, g) => g.isEmpty);
+    return grupos;
   }
 }
