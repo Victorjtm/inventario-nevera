@@ -49,3 +49,15 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - Fotos: `TicketPhotoStore` las guarda al pulsar Guardar en `<getDatabasesPath()>/tickets/<id>/1.jpg…` (las mismas de 1600 px que se enviaron a leer). Solo en el móvil.
 - `gastos_service` (puro): tramos semana (lunes–domingo), mes y año; total, tickets, artículos, por producto, por tienda, serie para la gráfica y CSV («;», coma decimal, con BOM). Las compras de antes de la v7 cuentan como un ticket por día y tienda.
 - `gastos_screen` (desde el inicio, «Gastos y tickets guardados»): total grande con comparación, barras de los últimos 6 periodos, por tienda y vistas Productos / Tickets / Tabla; exporta el periodo como CSV. `ticket_detail_screen`: fotos (con zoom), líneas y borrar (quita compras y fotos; precios y Mi nevera no cambian).
+
+### Recetas por calorías
+- `recetas` acepta el modo `tipos`: 3 llamadas a Gemini a la vez, una por tipo (2 ligeras, 2 equilibradas, 2 contundentes); si falla un tipo devuelve los otros y quita títulos repetidos. Presupuesto de 100 s (40 s por intento, no empieza un intento con menos de 8 s). En todos los modos devuelve `kcalRacion` (estimación por ración; entre 30 y 3000, si no null). El cliente espera 110 s.
+- Modo `plato` respeta `soloLoQueTengo`: con el tick, versión del plato solo con lo que hay o `[]`.
+- `cook_screen` en dos bloques: «Buscar una receta» (texto) e «Ideas con lo que tengo» (Recetas variadas / Recetas por calorías). El tick «Solo con lo que tengo en la nevera» vale para las tres búsquedas.
+- `IngredientMatcher.loTienes`: además de igual o Levenshtein ≤ 2, vale si todas las palabras del ingrediente están en el producto («atún» → «atun en aceite»), no al revés.
+- El tipo lo decide el móvil (`TipoCalorico.de`): < 400 ligera, 400–650 equilibrada, > 650 contundente. `TipoCalorico.agrupar` ordena por lo que falta y luego por kcal.
+- `recipe_list_screen` con `porTipo` agrupa; las dos listas usan la misma tarjeta con kcal y «Te falta: …»; el detalle muestra las kcal por ración como orientativas. Las recetas guardadas conservan `kcalRacion` (sin migración: va en el JSON).
+
+### Importar recetas de otra IA
+- `lib/src/recipes/recipe_import.dart`: `kPromptRecetaJson` (prompt para ChatGPT, Gemini, Claude…; mismo texto que `docs/PROMPT_RECETA_JSON.md`, lo comprueba un test) y `RecipeImporter.leer`: formato `inventario-nevera/receta` v1, una receta o `{"recetas": [...]}`. Tolerante: texto o ```json alrededor, sinónimos de unidad («gr», «cda»), unidad desconocida a la nota, familia desconocida → `otros`. Descarta recetas sin título, ingredientes o pasos. `origen: 'importada'`.
+- `saved_recipes_screen`: botón «Importar» → Abrir archivo (`file_picker`), Pegar el texto o Copiar instrucciones para la IA. Enseña lo que se va a guardar y, al confirmar, guarda y abre la receta (el detalle la cruza con la nevera).
