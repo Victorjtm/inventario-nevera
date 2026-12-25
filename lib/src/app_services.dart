@@ -1,6 +1,9 @@
 import 'data/inventory_db.dart';
 import 'recipes/cooking_settings.dart';
+import 'services/compra_foto_store.dart';
+import 'services/hogar_service.dart';
 import 'services/image_prep_service.dart';
+import 'services/product_photo_service.dart';
 import 'services/recipe_client.dart';
 import 'services/inventory_service.dart';
 import 'services/reconcile_service.dart';
@@ -22,10 +25,16 @@ class AppServices {
     this.shopping = const ShoppingService(),
     this.cooking = const CookingSettings(),
     this.ticketPhotos,
-  }) : inventory = InventoryService(db);
+    this.compras,
+    this.productPhotos,
+  }) : inventory = InventoryService(db),
+        hogar = HogarService(db);
 
   final InventoryDb db;
   final InventoryService inventory;
+
+  /// Personas de la casa y sus movimientos.
+  final HogarService hogar;
   final VisionClient vision;
   final RecipeClient recipes;
   final TicketClient tickets;
@@ -37,6 +46,12 @@ class AppServices {
 
   /// Fotos de los tickets guardados. null en tests: no se guardan.
   final TicketPhotoStore? ticketPhotos;
+
+  /// Fotos de productos hechas en el modo compra. null en tests: sin modo compra.
+  final CompraFotoStore? compras;
+
+  /// Asocia las fotos de las compras a los productos de Mi nevera. null en tests: sin fotos.
+  final ProductPhotoService? productPhotos;
 }
 
 /// Ubicaciones y niveles de stock tal como los guarda la base de datos.

@@ -155,9 +155,10 @@ class TicketService {
 
     final marca = l.marca == null ? '' : normalizeKey(l.marca!);
     if (marca.isNotEmpty) {
-      for (final c in candidatos) {
-        if (c.brand != null && normalizeKey(c.brand!) == marca) return ProductMatch(c);
-      }
+      final deLaMarca = candidatos.where((c) => c.brand != null && normalizeKey(c.brand!) == marca).toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      // Varias de la misma marca (entera, desnatada…): la última que entró, y se pregunta.
+      if (deLaMarca.isNotEmpty) return ProductMatch(deLaMarca.first, dudoso: deLaMarca.length > 1);
       // Otra marca: es otro producto, salvo que haya uno genérico sin marca.
       final generico = candidatos.where((c) => c.brand == null || c.brand!.trim().isEmpty).toList();
       return generico.length == 1 ? ProductMatch(generico.first) : ProductMatch.ninguno;
@@ -240,6 +241,7 @@ class TicketService {
     double? totalImpreso,
     List<Uint8List> fotos = const [],
     TicketPhotoStore? almacenFotos,
+    String? comprador,
   }) async {
     final ahora = now.toUtc().toIso8601String();
     final dia = fecha != null && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(fecha) ? fecha : ahora.substring(0, 10);
@@ -257,7 +259,11 @@ class TicketService {
       );
     }
 
-    final enNevera = nevera == null ? null : await _llenarNevera(nevera, ahora, now);
+    final total = _total([for (final r in lineas) r.linea]);
+    // El mismo ticket no suma dos veces sus unidades.
+    final repetido = await yaEntro(fecha: dia, comercio: comercio, lineas: [for (final r in lineas) r.linea]);
+    final enNevera =
+        nevera == null || repetido ? null : await _llenarNevera(nevera, ahora, now, ticketId, comprador);
     final clavePorLinea = enNevera?.clavePorLinea ?? const <int, String>{};
 
     for (var i = 0; i < lineas.length; i++) {
@@ -315,10 +321,11 @@ class TicketService {
       date: dia,
       store: comercio,
       // Redondeado a céntimos: sumar 5,4 + 2,2 da 7,6000000000000005.
-      total: (lineas.fold(0.0, (suma, r) => suma + r.linea.importe) * 100).round() / 100,
+      total: total,
       printedTotal: totalImpreso,
       lineCount: lineas.length,
-      mode: nevera == null ? 'anterior' : 'hoy',
+      mode: nevera == null && !repetido ? 'anterior' : 'hoy',
+      userId: comprador,
       photos: nombresFotos,
       createdAt: ahora,
     ));
@@ -343,12 +350,45 @@ class TicketService {
     return 'tk-$dia-${h.toRadixString(16).padLeft(8, '0')}';
   }
 
+  static double _total(List<TicketLine> lineas) => (lineas.fold(0.0, (s, l) => s + l.importe) * 100).round() / 100;
+
+  /// true si los productos de este ticket ya se sumaron a Mi nevera. Se reconoce por sus líneas
+  /// o, si la IA ha leído algo distinto, por el día, la tienda y el total.
+  Future<bool> yaEntro({required String fecha, required String? comercio, required List<TicketLine> lineas}) async {
+    final total = _total(lineas);
+    final tienda = normalizeKey(comercio ?? '');
+    return _db.ticketEntered({
+      idTicket(fecha, comercio, lineas),
+      for (final t in await _db.listTickets())
+        if (t.date == fecha && (t.total - total).abs() < 0.006 && normalizeKey(t.store ?? '') == tienda) t.id,
+    });
+  }
+
+  /// Fecha AAAA-MM-DD que existe y no es futura; si no, null.
+  static String? fechaValida(String? texto, {required DateTime hoy}) {
+    if (texto == null || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(texto)) return null;
+    final d = DateTime.tryParse(texto);
+    if (d == null || diaIso(d) != texto || d.year < 2000 || texto.compareTo(diaIso(hoy)) > 0) return null;
+    return texto;
+  }
+
+  static String diaIso(DateTime d) =>
+      '${d.year}-${'${d.month}'.padLeft(2, '0')}-${'${d.day}'.padLeft(2, '0')}';
+
+  /// Días a partir de los cuales un ticket ya no es «la compra de hoy».
+  static const int diasReciente = 3;
+
+  static bool esAntiguo(String fecha, {required DateTime hoy}) =>
+      DateTime.utc(hoy.year, hoy.month, hoy.day).difference(DateTime.parse('${fecha}T00:00:00Z')).inDays > diasReciente;
+
   /// Escribe en Mi nevera las entradas marcadas. Lo que ya estaba suma la cantidad comprada
   /// a la que había; dos líneas del mismo producto también se suman.
   Future<({int productos, Map<int, String> clavePorLinea})> _llenarNevera(
     List<FridgeEntry> entradas,
     String ahora,
     DateTime now,
+    String ticketId,
+    String? comprador,
   ) async {
     final porClave = <String, FridgeEntry>{};
     final cantidades = <String, int>{};
@@ -371,7 +411,14 @@ class TicketService {
     }
     for (final MapEntry(key: clave, value: e) in porClave.entries) {
       final cantidad = cantidades[clave]!;
-      final sumado = await _db.addPurchasedStock(clave, cantidad, location: e.ubicacion, ahoraIso: ahora);
+      final sumado = await _db.addPurchasedStock(
+        clave,
+        cantidad,
+        location: e.ubicacion,
+        ahoraIso: ahora,
+        refId: ticketId,
+        userId: comprador,
+      );
       if (sumado) continue;
       await _db.upsertInventoryItem(InventoryItem(
         id: 'inv-${clave.replaceAll(' ', '_')}-${now.microsecondsSinceEpoch}',
@@ -386,7 +433,7 @@ class TicketService {
         lastSeenAt: ahora,
         source: 'ticket',
         updatedAt: ahora,
-      ));
+      ), refId: ticketId, userId: comprador);
     }
     return (productos: porClave.length, clavePorLinea: clavePorLinea);
   }

@@ -2,11 +2,14 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import '../models/hogar.dart';
 import '../models/inventory_item.dart';
+import '../models/product_reading.dart';
 import '../models/recipe.dart';
 import '../models/scan_session.dart';
 import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
+import '../utils/uuid.dart';
 
 /// Base de datos local (SQLite vía sqflite).
 class InventoryDb {
@@ -14,7 +17,7 @@ class InventoryDb {
 
   final Database _db;
 
-  static const int schemaVersion = 7;
+  static const int schemaVersion = 9;
 
   /// Abre (o crea) la base. En tests se pasa una [factory] en memoria.
   static Future<InventoryDb> open({
@@ -59,6 +62,25 @@ class InventoryDb {
               await db.execute('ALTER TABLE purchases ADD COLUMN ticket_id TEXT');
             }
             await _crearTablaTickets(db);
+          }
+          // v8: foto y contenido del envase de cada producto, y fotos de compra ya leídas.
+          if (antigua < 8) {
+            // Pueden existir ya si se volvió a una versión anterior de la app y se actualizó otra vez.
+            final columnas = (await db.rawQuery('PRAGMA table_info(inventory)')).map((c) => c['name']).toSet();
+            for (final nueva in ['format', 'photo']) {
+              if (!columnas.contains(nueva)) await db.execute('ALTER TABLE inventory ADD COLUMN $nueva TEXT');
+            }
+            await _crearTablaFotosCompra(db);
+          }
+          // v9: personas de la casa y movimientos. El historial empieza vacío.
+          if (antigua < 9) {
+            for (final tabla in ['shopping', 'tickets']) {
+              final columnas = (await db.rawQuery('PRAGMA table_info($tabla)')).map((c) => c['name']).toSet();
+              if (columnas.isNotEmpty && !columnas.contains('user_id')) {
+                await db.execute('ALTER TABLE $tabla ADD COLUMN user_id TEXT');
+              }
+            }
+            await _crearTablasHogar(db);
           }
         },
       ),
@@ -163,7 +185,11 @@ class InventoryDb {
 
   /// Guarda la cabecera de un ticket (crea o reemplaza por id).
   Future<void> saveTicket(SavedTicket ticket) async {
-    await _db.insert('tickets', ticket.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+    await _db.insert(
+      'tickets',
+      {...ticket.toRow(), 'user_id': ticket.userId ?? await _usuario(_db)},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   /// Tickets guardados, los más recientes primero.
@@ -181,6 +207,33 @@ class InventoryDb {
   Future<List<Purchase>> listTicketPurchases(String ticketId) async {
     final rows = await _db.query('purchases', where: 'ticket_id = ?', whereArgs: [ticketId], orderBy: 'rowid');
     return rows.map(Purchase.fromRow).toList();
+  }
+
+  /// Corrige las unidades y el importe de una compra ya guardada y recalcula el total de su
+  /// ticket. El último precio solo cambia si era el de esta compra. Mi nevera no cambia.
+  Future<void> correctPurchase(String id, {required int quantity, required double amount}) async {
+    await _db.transaction((txn) async {
+      final rows = await txn.query('purchases', where: 'id = ?', whereArgs: [id], limit: 1);
+      if (rows.isEmpty) return;
+      final antes = Purchase.fromRow(rows.first);
+      // UPDATE y no REPLACE: así la línea conserva su sitio en el ticket.
+      await txn.update('purchases', {'quantity': quantity, 'amount': amount}, where: 'id = ?', whereArgs: [id]);
+      final unidad = quantity > 0 ? amount / quantity : amount;
+      for (final clave in {antes.nameKey, antes.productKey}) {
+        final guardado = await txn.query('prices', where: 'name_key = ?', whereArgs: [clave], limit: 1);
+        if (guardado.isEmpty) continue;
+        final precio = KnownPrice.fromRow(guardado.first);
+        if (precio.store != antes.store || (precio.unitPrice - antes.unitPrice).abs() > 0.006) continue;
+        await txn.update('prices', {'unit_price': unidad}, where: 'name_key = ?', whereArgs: [clave]);
+      }
+      if (antes.ticketId == null) return;
+      final suma = await txn.rawQuery(
+        'SELECT SUM(amount) AS total FROM purchases WHERE ticket_id = ?',
+        [antes.ticketId],
+      );
+      final total = ((suma.first['total'] as num? ?? 0) * 100).round() / 100;
+      await txn.update('tickets', {'total': total}, where: 'id = ?', whereArgs: [antes.ticketId]);
+    });
   }
 
   /// Borra un ticket y sus compras del historial. Los precios y Mi nevera no cambian.
@@ -215,14 +268,32 @@ class InventoryDb {
     int cantidad, {
     required String location,
     required String ahoraIso,
-  }) async {
-    final n = await _db.rawUpdate(
-      'UPDATE inventory SET quantity = COALESCE(quantity, 0) + ?, stock = ?, location = ?, '
-      'last_seen_at = ?, updated_at = ? WHERE key = ?',
-      [cantidad, 'alto', location, ahoraIso, ahoraIso, key],
-    );
-    return n > 0;
-  }
+    String? refId,
+    String? userId,
+  }) =>
+      _db.transaction((txn) async {
+        final antes = await _producto(txn, 'key', key);
+        if (antes == null) return false;
+        final total = (antes.quantity ?? 0) + cantidad;
+        await txn.update(
+          'inventory',
+          {'quantity': total, 'stock': 'alto', 'location': location, 'last_seen_at': ahoraIso, 'updated_at': ahoraIso},
+          where: 'id = ?',
+          whereArgs: [antes.id],
+        );
+        await _apuntar(
+          txn,
+          antes,
+          type: MovementType.entrada,
+          origin: MovementOrigin.ticket,
+          cantidad: total,
+          stock: 'alto',
+          refId: refId,
+          userId: userId,
+          ahoraIso: ahoraIso,
+        );
+        return true;
+      });
 
   static Future<void> _crearTablasCompras(Database db) async {
     await db.execute('''
@@ -310,11 +381,33 @@ class InventoryDb {
 
   /// Crea o actualiza un producto por su `key`, dentro de una transacción.
   /// Si ya existe, se actualizan los campos que vienen del escaneo; `id` y `isStaple` se conservan.
-  Future<void> upsertInventoryItem(InventoryItem item) async {
+  ///
+  /// Se apunta como movimiento: una entrada si viene de un ticket; si no, un ajuste (y solo si
+  /// cambian las unidades o el nivel).
+  Future<void> upsertInventoryItem(InventoryItem item, {String? refId, String? userId}) async {
+    final deTicket = item.source == 'ticket';
+    final tipo = deTicket ? MovementType.entrada : MovementType.ajuste;
+    final origen = deTicket
+        ? MovementOrigin.ticket
+        : item.source == 'scan'
+            ? MovementOrigin.escaneo
+            : MovementOrigin.nevera;
     await _db.transaction((txn) async {
       final rows = await txn.query('inventory', where: 'key = ?', whereArgs: [item.key], limit: 1);
       if (rows.isEmpty) {
         await txn.insert('inventory', item.toRow(), conflictAlgorithm: ConflictAlgorithm.abort);
+        await _apuntar(
+          txn,
+          item,
+          nuevo: true,
+          type: tipo,
+          origin: origen,
+          cantidad: item.quantity,
+          stock: item.stock,
+          refId: refId ?? item.lastScanId,
+          userId: userId,
+          ahoraIso: item.updatedAt,
+        );
         return;
       }
       final actual = InventoryItem.fromRow(rows.first);
@@ -340,23 +433,43 @@ class InventoryDb {
         source: actual.source,
         updatedAt: item.updatedAt,
         manualEdit: manual,
+        format: manual ? actual.format : (item.format ?? actual.format),
+        photo: actual.photo,
       );
       await txn.update('inventory', actualizado.toRow(), where: 'id = ?', whereArgs: [actual.id]);
+      if (actualizado.quantity == actual.quantity && actualizado.stock == actual.stock) return;
+      await _apuntar(
+        txn,
+        actual,
+        type: tipo,
+        origin: origen,
+        cantidad: actualizado.quantity,
+        stock: actualizado.stock,
+        refId: refId ?? item.lastScanId,
+        userId: userId,
+        ahoraIso: item.updatedAt,
+      );
     });
   }
 
   /// Guarda una edición hecha a mano. Marca el producto como editado para que
   /// los escaneos posteriores no sobrescriban sus datos.
   Future<void> updateInventoryManual(InventoryItem item) async {
-    await _db.update(
-      'inventory',
-      {
-        ...item.toRow(),
-        'manual_edit': 1,
-      },
-      where: 'id = ?',
-      whereArgs: [item.id],
-    );
+    await _db.transaction((txn) async {
+      final antes = await _producto(txn, 'id', item.id);
+      if (antes == null) return;
+      await txn.update('inventory', {...item.toRow(), 'manual_edit': 1}, where: 'id = ?', whereArgs: [item.id]);
+      if (item.quantity == antes.quantity && item.stock == antes.stock) return;
+      await _apuntar(
+        txn,
+        antes,
+        type: MovementType.ajuste,
+        origin: MovementOrigin.nevera,
+        cantidad: item.quantity,
+        stock: item.stock,
+        ahoraIso: item.updatedAt,
+      );
+    });
   }
 
   /// Todos los productos, o solo los de una ubicación.
@@ -395,7 +508,20 @@ class InventoryDb {
 
   /// Quita un producto de la nevera. La lista de la compra no se toca.
   Future<void> deleteInventory(String id) async {
-    await _db.delete('inventory', where: 'id = ?', whereArgs: [id]);
+    await _db.transaction((txn) async {
+      final antes = await _producto(txn, 'id', id);
+      if (antes == null) return;
+      await txn.delete('inventory', where: 'id = ?', whereArgs: [id]);
+      await _apuntar(
+        txn,
+        antes,
+        type: MovementType.eliminado,
+        origin: MovementOrigin.nevera,
+        cantidad: null,
+        stock: null,
+        ahoraIso: DateTime.now().toUtc().toIso8601String(),
+      );
+    });
   }
 
   /// Productos con ese nombre, tengan o no marca o descripción.
@@ -415,7 +541,11 @@ class InventoryDb {
   }
 
   Future<void> insertShopping(ShoppingListItem item) async {
-    await _db.insert('shopping', item.toRow(), conflictAlgorithm: ConflictAlgorithm.abort);
+    await _db.insert(
+      'shopping',
+      {...item.toRow(), 'user_id': item.userId ?? await _usuario(_db)},
+      conflictAlgorithm: ConflictAlgorithm.abort,
+    );
   }
 
   Future<void> updateShopping(ShoppingListItem item) async {
@@ -430,22 +560,7 @@ class InventoryDb {
     await _db.delete('shopping', where: 'checked = 1');
   }
 
-  /// Cambia el nivel de stock de un producto por su clave. Devuelve false si no existe.
-  Future<bool> setInventoryStock(String key, String stock, {required String ahoraIso}) async {
-    final n = await _db.update(
-      'inventory',
-      {'stock': stock, 'updated_at': ahoraIso},
-      where: 'key = ?',
-      whereArgs: [key],
-    );
-    return n > 0;
-  }
-
-  Future<InventoryItem?> findInventoryByKey(String key) async {
-    final rows = await _db.query('inventory', where: 'key = ?', whereArgs: [key], limit: 1);
-    if (rows.isEmpty) return null;
-    return InventoryItem.fromRow(rows.first);
-  }
+  Future<InventoryItem?> findInventoryByKey(String key) => _producto(_db, 'key', key);
 
   Future<List<String>> tablas() async {
     final rows = await _db.rawQuery(
@@ -467,6 +582,8 @@ class InventoryDb {
         brand TEXT,
         detail TEXT,
         manual_edit INTEGER NOT NULL DEFAULT 0,
+        format TEXT,
+        photo TEXT,
         stock TEXT NOT NULL,
         is_staple INTEGER NOT NULL DEFAULT 0,
         min_stock TEXT NOT NULL DEFAULT 'bajo',
@@ -491,7 +608,8 @@ class InventoryDb {
         reason TEXT NOT NULL,
         checked INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
-        checked_at TEXT
+        checked_at TEXT,
+        user_id TEXT
       )
     ''');
     await db.execute('CREATE INDEX shopping_key ON shopping(key)');
@@ -523,6 +641,342 @@ class InventoryDb {
     await _crearTablasTicket(db);
     await _crearTablasCompras(db);
     await _crearTablaTickets(db);
+    await _crearTablaFotosCompra(db);
+    await _crearTablasHogar(db);
+  }
+
+  static Future<void> _crearTablasHogar(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        color INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS movements (
+        id TEXT PRIMARY KEY,
+        product_id TEXT NOT NULL,
+        product_key TEXT NOT NULL,
+        product_name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        units_delta INTEGER,
+        units_before INTEGER,
+        units_after INTEGER,
+        stock_before TEXT,
+        stock_after TEXT,
+        shopping_id TEXT,
+        user_id TEXT,
+        ref_id TEXT,
+        undoes_id TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS movements_product ON movements(product_id)');
+    await db.execute('CREATE INDEX IF NOT EXISTS movements_ref ON movements(ref_id)');
+    // Lo que es de este móvil y no se compartirá: quién lo está usando.
+    await db.execute('CREATE TABLE IF NOT EXISTS local_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  }
+
+  // ---------------------------------------------------------------- personas
+
+  /// Todas, también las quitadas, por orden de alta.
+  Future<List<HomeUser>> listUsers() async {
+    final rows = await _db.query('users', orderBy: 'rowid');
+    return rows.map(HomeUser.fromRow).toList();
+  }
+
+  Future<void> saveUser(HomeUser u) async {
+    final n = await _db.update('users', u.toRow(), where: 'id = ?', whereArgs: [u.id]);
+    if (n == 0) await _db.insert('users', u.toRow());
+  }
+
+  Future<String?> currentUserId() => _usuario(_db);
+
+  Future<void> setCurrentUserId(String id) async {
+    await _db.insert(
+      'local_state',
+      {'key': 'current_user', 'value': id},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<String?> _usuario(DatabaseExecutor db) async {
+    final rows = await db.query('local_state', where: 'key = ?', whereArgs: ['current_user'], limit: 1);
+    return rows.isEmpty ? null : rows.first['value'] as String?;
+  }
+
+  // -------------------------------------------------------------- movimientos
+
+  Future<List<Movement>> listMovements({int limit = 300}) async {
+    final rows = await _db.query('movements', orderBy: 'rowid DESC', limit: limit);
+    return rows.map(Movement.fromRow).toList();
+  }
+
+  /// Aplica a un producto lo que ha hecho una persona, lo apunta y, si se acaba, lo pone en
+  /// la lista de la compra. Todo o nada. Devuelve null si no ha cambiado nada.
+  ///
+  /// [shoppingId]: con [MovementType.comprado], lo que se marca en la lista.
+  Future<Movement?> applyMovement(
+    String productKey,
+    MovementType type, {
+    int units = 1,
+    String? shoppingId,
+    MovementOrigin origin = MovementOrigin.nevera,
+    required String ahoraIso,
+  }) =>
+      _db.transaction((txn) async {
+        final antes = await _producto(txn, 'key', productKey);
+        if (antes == null) return null;
+        var cantidad = antes.quantity;
+        var stock = antes.stock;
+        switch (type) {
+          case MovementType.gastado:
+            // Sin contar unidades no se sabe cuántas quedan: no se inventan.
+            if (cantidad == null || units < 1) return null;
+            cantidad = cantidad > units ? cantidad - units : 0;
+            stock = switch (cantidad) { 0 => 'agotado', 1 => 'bajo', _ => stock };
+          case MovementType.acabado:
+            cantidad = 0;
+            stock = 'agotado';
+          case MovementType.quedaPoco:
+            stock = 'bajo';
+          case MovementType.comprado:
+            // Las unidades las pone el ticket; hasta entonces no hay 0, sino «sin contar».
+            if (cantidad == 0) cantidad = null;
+            stock = 'alto';
+          default:
+            throw ArgumentError.value(type, 'type');
+        }
+
+        var enLista = shoppingId;
+        if (stock == 'agotado') {
+          final ya = await txn.query('shopping', where: 'key = ? AND checked = 0', whereArgs: [antes.key], limit: 1);
+          if (ya.isEmpty) {
+            enLista = 'sl-${nuevoUuid()}';
+            await txn.insert('shopping', {
+              'id': enLista,
+              'key': antes.key,
+              'display_name': antes.displayName,
+              'category': antes.category,
+              'quantity': 1,
+              'reason': 'agotado',
+              'checked': 0,
+              'created_at': ahoraIso,
+              'user_id': await _usuario(txn),
+            });
+          }
+        }
+        if (cantidad == antes.quantity && stock == antes.stock && enLista == null) return null;
+        await txn.update(
+          'inventory',
+          {'quantity': cantidad, 'stock': stock, 'updated_at': ahoraIso},
+          where: 'id = ?',
+          whereArgs: [antes.id],
+        );
+        return _apuntar(
+          txn,
+          antes,
+          type: type,
+          origin: origin,
+          cantidad: cantidad,
+          stock: stock,
+          shoppingId: enLista,
+          ahoraIso: ahoraIso,
+        );
+      });
+
+  /// Deshace el movimiento si es el último de su producto: vuelven las unidades y el nivel, y se
+  /// quita de la lista lo que añadió (si sigue pendiente) o se desmarca lo que marcó.
+  Future<bool> undoMovement(String id, {required String ahoraIso}) => _db.transaction((txn) async {
+        final rows = await txn.query('movements', where: 'id = ?', whereArgs: [id], limit: 1);
+        if (rows.isEmpty) return false;
+        final m = Movement.fromRow(rows.first);
+        final ultimo = await txn.query(
+          'movements',
+          where: 'product_id = ?',
+          whereArgs: [m.productId],
+          orderBy: 'rowid DESC',
+          limit: 1,
+        );
+        if (!m.sePuedeDeshacer || ultimo.first['id'] != id) return false;
+        final ahora = await _producto(txn, 'id', m.productId);
+        if (ahora == null) return false;
+        await txn.update(
+          'inventory',
+          {'quantity': m.unitsBefore, 'stock': m.stockBefore, 'updated_at': ahoraIso},
+          where: 'id = ?',
+          whereArgs: [ahora.id],
+        );
+        if (m.shoppingId != null) {
+          if (m.type == MovementType.comprado) {
+            await txn.update(
+              'shopping',
+              {'checked': 0, 'checked_at': null},
+              where: 'id = ?',
+              whereArgs: [m.shoppingId],
+            );
+          } else {
+            await txn.delete('shopping', where: 'id = ? AND checked = 0', whereArgs: [m.shoppingId]);
+          }
+        }
+        await _apuntar(
+          txn,
+          ahora,
+          type: MovementType.deshacer,
+          origin: MovementOrigin.nevera,
+          cantidad: m.unitsBefore,
+          stock: m.stockBefore!,
+          undoesId: m.id,
+          ahoraIso: ahoraIso,
+        );
+        return true;
+      });
+
+  /// Tickets (de [ticketIds]) cuyos productos ya entraron en Mi nevera y no se han deshecho.
+  Future<bool> ticketEntered(Iterable<String> ticketIds) async {
+    final ids = ticketIds.toList();
+    if (ids.isEmpty) return false;
+    final rows = await _db.rawQuery(
+      'SELECT 1 FROM movements WHERE type = ? AND origin = ? '
+      'AND ref_id IN (${List.filled(ids.length, '?').join(', ')}) '
+      'AND id NOT IN (SELECT undoes_id FROM movements WHERE undoes_id IS NOT NULL) LIMIT 1',
+      [MovementType.entrada.name, MovementOrigin.ticket.name, ...ids],
+    );
+    return rows.isNotEmpty;
+  }
+
+  static Future<InventoryItem?> _producto(DatabaseExecutor db, String columna, String valor) async {
+    final rows = await db.query('inventory', where: '$columna = ?', whereArgs: [valor], limit: 1);
+    return rows.isEmpty ? null : InventoryItem.fromRow(rows.first);
+  }
+
+  /// Guarda un movimiento de [producto] (como estaba antes; con [nuevo], se acaba de crear).
+  static Future<Movement> _apuntar(
+    DatabaseExecutor db,
+    InventoryItem producto, {
+    required MovementType type,
+    required MovementOrigin origin,
+    required int? cantidad,
+    required String? stock,
+    required String ahoraIso,
+    bool nuevo = false,
+    String? shoppingId,
+    String? refId,
+    String? undoesId,
+    String? userId,
+  }) async {
+    final m = Movement(
+      id: nuevoUuid(),
+      productId: producto.id,
+      productKey: producto.key,
+      productName: [producto.displayName, ?producto.brand].join(' · '),
+      type: type,
+      origin: origin,
+      unitsBefore: nuevo ? null : producto.quantity,
+      unitsAfter: cantidad,
+      stockBefore: nuevo ? null : producto.stock,
+      stockAfter: stock,
+      shoppingId: shoppingId,
+      userId: userId ?? await _usuario(db),
+      refId: refId,
+      undoesId: undoesId,
+      createdAt: ahoraIso,
+    );
+    await db.insert('movements', m.toRow());
+    return m;
+  }
+
+  static Future<void> _crearTablaFotosCompra(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS purchase_photos (
+        purchase_id TEXT NOT NULL,
+        file TEXT NOT NULL,
+        reading_json TEXT,
+        product_id TEXT,
+        PRIMARY KEY (purchase_id, file)
+      )
+    ''');
+  }
+
+  /// Lo que se sabe de las fotos de una compra, por nombre de archivo.
+  Future<Map<String, PurchasePhoto>> listPurchasePhotos(String purchaseId) async {
+    final rows = await _db.query('purchase_photos', where: 'purchase_id = ?', whereArgs: [purchaseId]);
+    return {for (final r in rows) r['file']! as String: PurchasePhoto.fromRow(r)};
+  }
+
+  /// Guarda lo que ha leído la IA para no volver a enviar la foto.
+  Future<void> savePhotoReading(String purchaseId, String file, ProductReading lectura) async {
+    await _db.insert(
+      'purchase_photos',
+      {'purchase_id': purchaseId, 'file': file, 'reading_json': jsonEncode(lectura.toJson())},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Olvida una foto, o todas las de la compra si no se indica [file].
+  Future<void> deletePurchasePhotos(String purchaseId, {String? file}) async {
+    await _db.delete(
+      'purchase_photos',
+      where: file == null ? 'purchase_id = ?' : 'purchase_id = ? AND file = ?',
+      whereArgs: [purchaseId, ?file],
+    );
+  }
+
+  /// Pone a un producto la foto confirmada por el usuario y anota que esa foto de la compra
+  /// ya está asociada. [units]: unidades compradas, solo cuando no hay ticket que las sume.
+  /// La marca solo se rellena si faltaba y el producto no se editó a mano.
+  Future<void> attachPhoto({
+    required String productId,
+    required String photo,
+    required String purchaseId,
+    required String file,
+    required String ahoraIso,
+    String? format,
+    String? brand,
+    int units = 0,
+  }) async {
+    await _db.transaction((txn) async {
+      await txn.rawUpdate(
+        "UPDATE inventory SET photo = ?, format = COALESCE(?, format), updated_at = ?, "
+        "brand = CASE WHEN manual_edit = 0 AND COALESCE(brand, '') = '' THEN ? ELSE brand END "
+        'WHERE id = ?',
+        [photo, format, ahoraIso, brand, productId],
+      );
+      final antes = units > 0 ? await _producto(txn, 'id', productId) : null;
+      if (antes != null) {
+        final total = (antes.quantity ?? 0) + units;
+        await txn.update(
+          'inventory',
+          {'quantity': total, 'stock': 'alto', 'last_seen_at': ahoraIso},
+          where: 'id = ?',
+          whereArgs: [productId],
+        );
+        await _apuntar(
+          txn,
+          antes,
+          type: MovementType.entrada,
+          origin: MovementOrigin.fotos,
+          cantidad: total,
+          stock: 'alto',
+          refId: purchaseId,
+          ahoraIso: ahoraIso,
+        );
+      }
+      final n = await txn.update(
+        'purchase_photos',
+        {'product_id': productId},
+        where: 'purchase_id = ? AND file = ?',
+        whereArgs: [purchaseId, file],
+      );
+      if (n == 0) {
+        await txn.insert('purchase_photos', {'purchase_id': purchaseId, 'file': file, 'product_id': productId});
+      }
+    });
   }
 
   static Future<void> _crearTablaTickets(Database db) async {
@@ -536,6 +990,7 @@ class InventoryDb {
         line_count INTEGER NOT NULL DEFAULT 0,
         mode TEXT NOT NULL DEFAULT 'anterior',
         photos TEXT NOT NULL DEFAULT '',
+        user_id TEXT,
         created_at TEXT NOT NULL
       )
     ''');

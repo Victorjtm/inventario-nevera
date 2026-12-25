@@ -89,10 +89,11 @@ class _GastosScreenState extends State<GastosScreen> {
   }
 
   Future<void> _abrirTicket(SavedTicket t) async {
-    final borrado = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => TicketDetailScreen(services: widget.services, ticket: t, nombres: _nombres)),
     );
-    if (borrado == true) _cargar();
+    // Puede haberse borrado o corregido.
+    if (mounted) _cargar();
   }
 
   @override

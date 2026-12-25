@@ -90,6 +90,8 @@ void main() {
 
     test('abrir una base v3 la migra a v4 sin perder el inventario', () async {
       const ruta = 'migracion-v3.db';
+      // Sin restos de una ejecución anterior.
+      await databaseFactoryFfi.deleteDatabase(ruta);
       final antigua = await databaseFactoryFfi.openDatabase(
         ruta,
         options: OpenDatabaseOptions(

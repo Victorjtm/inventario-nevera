@@ -1,4 +1,5 @@
 import '../data/inventory_db.dart';
+import '../models/hogar.dart';
 import '../models/shopping_list_item.dart';
 
 /// Acciones sobre la lista de la compra que también tocan el inventario.
@@ -34,7 +35,8 @@ class ShoppingListService {
     return true;
   }
 
-  /// Marca o desmarca como comprado. Al marcarlo, el producto pasa a stock alto en la nevera.
+  /// Marca o desmarca como comprado. Al marcarlo, el producto pasa a stock alto en la nevera
+  /// (las unidades las suma el ticket).
   Future<void> setChecked(ShoppingListItem item, bool checked, {required DateTime now}) async {
     final ahora = now.toUtc().toIso8601String();
     await _db.updateShopping(item.copyWith(
@@ -43,26 +45,14 @@ class ShoppingListService {
       clearCheckedAt: !checked,
     ));
     if (checked) {
-      await _db.setInventoryStock(item.key, 'alto', ahoraIso: ahora);
+      await _db.applyMovement(
+        item.key,
+        MovementType.comprado,
+        shoppingId: item.id,
+        origin: MovementOrigin.lista,
+        ahoraIso: ahora,
+      );
     }
-  }
-
-  /// «Se ha acabado»: el producto pasa a agotado en la nevera y va a la lista.
-  Future<void> seAcabo({
-    required String key,
-    required String displayName,
-    required String category,
-    required DateTime now,
-  }) async {
-    final ahora = now.toUtc().toIso8601String();
-    await _db.setInventoryStock(key, 'agotado', ahoraIso: ahora);
-    await add(
-      key: key,
-      displayName: displayName,
-      category: category,
-      reason: 'agotado',
-      now: now,
-    );
   }
 
   /// Quita de la lista los productos ya comprados.

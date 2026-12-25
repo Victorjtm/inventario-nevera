@@ -48,7 +48,7 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - SQLite v7: `tickets` (cabecera: día, tienda, total de las líneas, total impreso, modo y nombres de las fotos) y `purchases.ticket_id`. Id estable (`TicketService.idTicket`): guardar el mismo ticket dos veces no lo duplica.
 - Fotos: `TicketPhotoStore` las guarda al pulsar Guardar en `<getDatabasesPath()>/tickets/<id>/1.jpg…` (las mismas de 1600 px que se enviaron a leer). Solo en el móvil.
 - `gastos_service` (puro): tramos semana (lunes–domingo), mes y año; total, tickets, artículos, por producto, por tienda, serie para la gráfica y CSV («;», coma decimal, con BOM). Las compras de antes de la v7 cuentan como un ticket por día y tienda.
-- `gastos_screen` (desde el inicio, «Gastos y tickets guardados»): total grande con comparación, barras de los últimos 6 periodos, por tienda y vistas Productos / Tickets / Tabla; exporta el periodo como CSV. `ticket_detail_screen`: fotos (con zoom), líneas y borrar (quita compras y fotos; precios y Mi nevera no cambian).
+- `gastos_screen` (desde el inicio, «Gastos y tickets guardados»): total grande con comparación, barras de los últimos 6 periodos, por tienda y vistas Productos / Tickets / Tabla; exporta el periodo como CSV. `ticket_detail_screen`: fotos (con zoom), líneas y borrar (quita compras y fotos; precios y Mi nevera no cambian). Tocar una línea corrige sus unidades y su importe (`correctPurchase`): recalcula el total del ticket y el último precio si era el de esa compra; Mi nevera no cambia.
 
 ### Recetas por calorías
 - `recetas` acepta el modo `tipos`: 3 llamadas a Gemini a la vez, una por tipo (2 ligeras, 2 equilibradas, 2 contundentes); si falla un tipo devuelve los otros y quita títulos repetidos. Presupuesto de 100 s (40 s por intento, no empieza un intento con menos de 8 s). En todos los modos devuelve `kcalRacion` (estimación por ración; entre 30 y 3000, si no null). El cliente espera 110 s.
@@ -61,3 +61,27 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 ### Importar recetas de otra IA
 - `lib/src/recipes/recipe_import.dart`: `kPromptRecetaJson` (prompt para ChatGPT, Gemini, Claude…; mismo texto que `docs/PROMPT_RECETA_JSON.md`, lo comprueba un test) y `RecipeImporter.leer`: formato `inventario-nevera/receta` v1, una receta o `{"recetas": [...]}`. Tolerante: texto o ```json alrededor, sinónimos de unidad («gr», «cda»), unidad desconocida a la nota, familia desconocida → `otros`. Descarta recetas sin título, ingredientes o pasos. `origen: 'importada'`.
 - `saved_recipes_screen`: botón «Importar» → Abrir archivo (`file_picker`), Pegar el texto o Copiar instrucciones para la IA. Enseña lo que se va a guardar y, al confirmar, guarda y abre la receta (el detalle la cruza con la nevera).
+
+### Modo compra: fotos de productos (parte 1)
+- `compra_screen` (desde el inicio, «Empezar compra» / «Seguir con la compra»): hora, inicio, tiempo, número de fotos y la última foto. Volumen + abre la cámara (o la cierra), volumen − dispara y vuelve a los datos. «Atrás» deja la compra abierta; a las 12 h se cierra sola.
+- `MainActivity.kt`, canal `inventario_nevera/compra`: solo con la compra en pantalla captura los botones de volumen, mantiene la pantalla encendida y se muestra sobre el bloqueo. Con la pantalla apagada los botones no llegan. En iOS se usan los botones de la pantalla.
+- `CamaraRapida` (paquete `camera`): sin flash ni micrófono; se apaga a los 60 s sin usarla o al salir de la app.
+- `CompraFotoStore`: `<getDatabasesPath()>/compras/<AAAAMMDD-HHMMSS>/001.jpg…` y `fin.txt` al terminar. Sin tabla en SQLite; solo en el móvil.
+
+### Fotos de productos (parte 2)
+- `leer-producto` (desplegada el 2026-12-23): una foto → nombre, marca, detalle, formato de la etiqueta («1 L») y `idProducto` entre los de Mi nevera. Límite 150 al día (`uso_diario_tipo`, tipo `productos`; sin migración). ~9 s por foto; la app lee 3 a la vez.
+- `compras_screen` («Fotos de mis compras») → `fotos_compra_screen`: leer con IA, corregir y guardar. Nada se escribe en Mi nevera hasta «Guardar». Lo leído se recuerda en `purchase_photos` para no reenviar la foto.
+- `ProductPhotoService`: `proponer` (IA > nombre con marca y variedad compatibles; con duda si falta un dato) y `asociar`. La foto da el formato, NUNCA unidades: las unidades y el precio los pone el ticket (así no se suman dos veces). Un producto nuevo nace con `quantity` null.
+- SQLite v8: `inventory.format`, `inventory.photo` y tabla `purchase_photos`. `ProductPhotoStore`: copia de 1600 px en `<getDatabasesPath()>/productos/`; borrar una compra no quita la foto del producto.
+- `ProductPhoto` (miniatura o inicial) en Mi nevera, la ficha y la revisión del ticket.
+- «No tengo el ticket» (interruptor en `fotos_compra_screen`): `leer-producto` devuelve también `precio` (de una unidad, nunca €/kg). Al guardar suma las unidades que diga el usuario y apunta lo que tenga precio en `purchases` con un ticket `tk-foto-<compra>` (modo `fotos`), uno por compra. Sin el interruptor el precio de la etiqueta solo se muestra.
+
+### Personas de la casa y movimientos (fase local)
+- Diseño en `docs/ARQUITECTURA_HOGAR.md`. Un solo móvil: la nube es una fase posterior.
+- SQLite v9: `users`, `movements`, `local_state` (persona elegida) y `user_id` en `tickets` y `shopping`.
+- Todo cambio de unidades o de nivel se escribe en `InventoryDb` en la misma transacción que su movimiento (`_apuntar`). No añadir escrituras a `inventory.quantity` o `inventory.stock` que no lo apunten.
+- `HogarService`: personas (crear, editar, quitar = archivar, recuperar, elegir), `gastar`, `seAcabo`, `quedaPoco`, `deshacer` (solo el último de cada producto) e `historial`. Al llegar a 0 se añade a la lista.
+- `personas_screen` (con `PersonaActual`, la ficha de arriba), `historial_screen` y botones en cada fila de `pantry_screen`.
+- Ticket: fecha siempre visible y editable; si no se lee, hay que elegirla (`fechaValida`). «Compra de hoy» de más de 3 días avisa y el mismo ticket no suma dos veces (`yaEntro`). Guarda quién ha comprado.
+- `leer-ticket` admite fechas DD/MM/AAAA (`fechaIso`); desplegada el 2026-12-25.
+- `MaterialApp` en español (`GlobalMaterialLocalizations`, incluido en `material_ui`).

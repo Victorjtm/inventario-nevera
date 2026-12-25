@@ -170,12 +170,28 @@ export function validarRespuesta(
     ok: true,
     valor: {
       comercio: textoOpcional(r.comercio, 60),
-      fecha: typeof r.fecha === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.fecha) ? r.fecha : null,
+      fecha: fechaIso(r.fecha),
       total: euros(r.total),
       lineas,
       warnings,
     },
   };
+}
+
+/** Fecha del ticket en AAAA-MM-DD. Admite también DD/MM/AAAA y DD/MM/AA, con o sin hora detrás. */
+export function fechaIso(valor: unknown): string | null {
+  if (typeof valor !== "string") return null;
+  const t = valor.trim();
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(t);
+  const es = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?!\d)/.exec(t);
+  const partes = iso ? [iso[1], iso[2], iso[3]] : es ? [es[3], es[2], es[1]] : null;
+  if (!partes) return null;
+  const [a, m, d] = partes.map(Number);
+  const anio = a < 100 ? 2000 + a : a;
+  const fecha = new Date(Date.UTC(anio, m - 1, d));
+  // Un 31 de febrero saltaría a marzo: no es una fecha.
+  if (fecha.getUTCMonth() !== m - 1 || fecha.getUTCDate() !== d) return null;
+  return fecha.toISOString().slice(0, 10);
 }
 
 function textoOpcional(valor: unknown, max: number): string | null {

@@ -19,6 +19,8 @@ class InventoryItem {
     this.lastScanId,
     this.expiresAt,
     this.manualEdit = false,
+    this.format,
+    this.photo,
   });
 
   final String id;
@@ -41,6 +43,12 @@ class InventoryItem {
   /// true si el usuario editó este producto a mano: sus datos mandan sobre los escaneos.
   final bool manualEdit;
 
+  /// Contenido del envase según su etiqueta: "1 L", "500 g". No son las unidades ([quantity]).
+  final String? format;
+
+  /// Nombre de su foto en `ProductPhotoStore`.
+  final String? photo;
+
   InventoryItem copyWith({
     String? displayName,
     String? category,
@@ -57,6 +65,9 @@ class InventoryItem {
     String? updatedAt,
     bool? manualEdit,
     bool? isStaple,
+    String? format,
+    bool clearFormat = false,
+    bool clearPhoto = false,
   }) =>
       InventoryItem(
         id: id,
@@ -77,6 +88,8 @@ class InventoryItem {
         lastScanId: lastScanId,
         expiresAt: expiresAt,
         manualEdit: manualEdit ?? this.manualEdit,
+        format: clearFormat ? null : (format ?? this.format),
+        photo: clearPhoto ? null : photo,
       );
 
   Map<String, Object?> toRow() => {
@@ -98,6 +111,8 @@ class InventoryItem {
         'source': source,
         'updated_at': updatedAt,
         'manual_edit': manualEdit ? 1 : 0,
+        'format': format,
+        'photo': photo,
       };
 
   factory InventoryItem.fromRow(Map<String, Object?> row) => InventoryItem(
@@ -119,5 +134,7 @@ class InventoryItem {
         source: row['source']! as String,
         updatedAt: row['updated_at']! as String,
         manualEdit: (row['manual_edit'] as int? ?? 0) == 1,
+        format: row['format'] as String?,
+        photo: row['photo'] as String?,
       );
 }

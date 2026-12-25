@@ -3,15 +3,21 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app_services.dart';
+import '../models/hogar.dart';
 import '../models/inventory_item.dart';
 import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
+import '../services/hogar_service.dart';
+import '../services/product_photo_store.dart';
 import '../services/shopping_list_service.dart';
 import '../services/shopping_pdf_service.dart';
 import '../services/ticket_service.dart';
 import '../utils/format_money.dart';
 import '../utils/normalize_key.dart';
 import 'edit_product_sheet.dart';
+import 'historial_screen.dart';
+import 'personas_screen.dart';
+import 'product_photo.dart';
 import '../services/shopping_service.dart';
 
 /// Pantalla 3: Mi nevera y lista de la compra.
@@ -34,6 +40,7 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
   List<TicketExtra> _delTicket = [];
   Map<String, KnownPrice> _precios = {};
   List<ShoppingSuggestion> _sugerencias = [];
+  Map<String, String> _personas = {};
   String _categoria = 'todas';
   String _busqueda = '';
   bool _cargando = true;
@@ -58,16 +65,20 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     final sugerencias = widget.services.shopping.suggest(inventario, lista, now: DateTime.now());
     final delTicket = await db.listTicketExtras();
     final precios = await db.listPrices();
+    final personas = await widget.services.hogar.personas(todas: true);
     if (!mounted) return;
     setState(() {
       _inventario = inventario;
       _lista = lista;
       _delTicket = delTicket;
       _precios = precios;
+      _personas = {for (final u in personas) u.id: u.name};
       _sugerencias = sugerencias;
       _cargando = false;
     });
   }
+
+  ProductPhotoStore? get _fotos => widget.services.productPhotos?.fotos;
 
   ShoppingListService get _listaService => ShoppingListService(widget.services.db);
 
@@ -83,34 +94,51 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     await _cargar();
   }
 
-  Future<void> _seAcabo(InventoryItem it) async {
-    await _listaService.seAcabo(
-      key: it.key,
-      displayName: it.displayName,
-      category: it.category,
-      now: DateTime.now(),
-    );
-    _mensaje('${it.displayName}: añadido a la lista');
+  /// Refresca y cuenta lo que ha cambiado, con la opción de deshacerlo.
+  Future<void> _tras(Movement? m) async {
     await _cargar();
+    if (m == null || !mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text([
+          '${m.productName}: ${HogarService.describir(m)}',
+          if (m.shoppingId != null) 'Añadido a la lista',
+        ].join('. ')),
+        persist: false,
+        action: SnackBarAction(
+          label: 'Deshacer',
+          onPressed: () async {
+            final ok = await widget.services.hogar.deshacer(m, now: DateTime.now());
+            if (!ok) _mensaje('Ya no se puede deshacer.');
+            if (mounted) await _cargar();
+          },
+        ),
+      ));
   }
+
+  Future<void> _gastar(InventoryItem it) async =>
+      _tras(await widget.services.hogar.gastar(it.key, now: DateTime.now()));
+
+  Future<void> _seAcabo(InventoryItem it) async =>
+      _tras(await widget.services.hogar.seAcabo(it.key, now: DateTime.now()));
 
   /// «Queda poco»: pasa el producto a stock bajo y ofrece añadirlo a la lista.
   Future<void> _quedaPoco(InventoryItem it) async {
-    await widget.services.db.setInventoryStock(
-      it.key,
-      'bajo',
-      ahoraIso: DateTime.now().toUtc().toIso8601String(),
-    );
+    await widget.services.hogar.quedaPoco(it.key, now: DateTime.now());
     await _cargar();
     if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-      content: Text('${it.displayName}: queda poco'),
-      duration: const Duration(seconds: 6),
-      action: SnackBarAction(
-        label: 'Añadir a la lista',
-        onPressed: () => _anadirALista(it.key, it.displayName, it.category, 'stock_bajo'),
-      ),
-    ));
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('${it.displayName}: queda poco'),
+        duration: const Duration(seconds: 6),
+        persist: false,
+        action: SnackBarAction(
+          label: 'Añadir a la lista',
+          onPressed: () => _anadirALista(it.key, it.displayName, it.category, 'stock_bajo'),
+        ),
+      ));
   }
 
   Future<void> _editar(InventoryItem it) async {
@@ -119,14 +147,16 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     final resultado = await showModalBottomSheet<Object?>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => EditProductSheet(item: it, compras: compras),
+      builder: (_) => EditProductSheet(item: it, compras: compras, fotos: _fotos),
     );
     if (resultado == null) return;
     if (resultado == eliminarProducto) {
       await widget.services.db.deleteInventory(it.id);
+      await _fotos?.borrar(it.photo);
       _mensaje('${it.displayName} eliminado de la nevera');
     } else if (resultado is InventoryItem) {
       await widget.services.db.updateInventoryManual(resultado);
+      if (resultado.photo == null) await _fotos?.borrar(it.photo);
       _mensaje('${resultado.displayName} actualizado');
     }
     await _cargar();
@@ -188,6 +218,19 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     return Scaffold(
       appBar: AppBar(
         title: const Text('Mi nevera'),
+        actions: [
+          IconButton(
+            tooltip: 'Historial de la casa',
+            icon: const Icon(Icons.history),
+            onPressed: () async {
+              await Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => HistorialScreen(services: widget.services)),
+              );
+              if (mounted) await _cargar();
+            },
+          ),
+          PersonaActual(services: widget.services),
+        ],
         bottom: TabBar(
           controller: _tabs,
           tabs: [
@@ -301,13 +344,28 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     final precio = TicketService.precioDe(it.key, _precios);
     final fila = ListTile(
       onTap: () => _editar(it),
-      leading: CircleAvatar(radius: 6, backgroundColor: _colorStock(it.stock)),
+      leading: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          ProductPhoto(item: it, almacen: _fotos, lado: 56),
+          Positioned(
+            right: -3,
+            bottom: -3,
+            child: CircleAvatar(
+              radius: 8,
+              backgroundColor: Theme.of(context).colorScheme.surface,
+              child: CircleAvatar(radius: 6, backgroundColor: _colorStock(it.stock)),
+            ),
+          ),
+        ],
+      ),
       title: Text([
         if (it.isStaple) '📌',
         it.brand == null ? it.displayName : '${it.displayName} · ${it.brand}',
       ].join(' ')),
       subtitle: Text([
         if (it.quantity != null) '${it.quantity} ${it.unit ?? 'ud'}',
+        ?it.format,
         if (it.detail != null) it.detail!,
         _nombreCategoria(it.category),
         kNiveles[it.stock] ?? it.stock,
@@ -345,9 +403,36 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
         }
         return false; // la fila se queda: se refresca con los datos nuevos
       },
-      child: fila,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          fila,
+          if (it.stock != 'agotado')
+            Padding(
+              // Alineados con el texto, que empieza después de la foto.
+              padding: const EdgeInsets.only(left: 76, right: 8, bottom: 4),
+              child: Wrap(
+                children: [
+                  if ((it.quantity ?? 0) > 0 && it.unit != 'g' && it.unit != 'ml')
+                    _accion('Gastar 1', () => _gastar(it)),
+                  if (it.stock != 'bajo') _accion('Queda poco', () => _quedaPoco(it)),
+                  _accion('Se ha acabado', () => _seAcabo(it)),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
+
+  Widget _accion(String texto, VoidCallback alPulsar) => TextButton(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          visualDensity: VisualDensity.compact,
+        ),
+        onPressed: alPulsar,
+        child: Text(texto),
+      );
 
   // ------------------------------------------------------------ Lista de la compra
 
@@ -468,6 +553,8 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
       ?enCasa,
       if (p != null) '≈ ${euros(p.unitPrice * it.quantity)}${p.store == null ? '' : ' en ${p.store}'}',
     ];
+    final quien = _personas[it.userId];
+    if (quien != null) partes.add('Lo ha apuntado $quien');
     return partes.isEmpty ? null : Text(partes.join(' · '));
   }
 

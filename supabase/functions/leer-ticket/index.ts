@@ -34,7 +34,8 @@ EXTRACCIÓN:
    (línea con kg y €/kg) la cantidad es 1.
 6. "importe": lo pagado por la línea completa, en euros, con punto decimal ("1,35" -> 1.35).
    Si justo debajo hay un descuento de ese artículo, réstalo.
-7. "comercio": nombre del supermercado. "fecha": AAAA-MM-DD. "total": total pagado. null si no se leen.
+7. "comercio": nombre del supermercado. "fecha": el día de la compra en AAAA-MM-DD; suele estar
+   impreso arriba o abajo como DD/MM/AAAA junto a la hora. "total": total pagado. null si no se leen.
 7b. "marca": la marca si está impresa en la línea ("LECHE SEMI HACENDADO" -> "HACENDADO"). Si la línea no la
    trae, null: no la deduzcas por el supermercado ni la inventes.
 7c. "pesoKg": en productos a peso, los kilos de la línea (0,850 kg -> 0.85). En el resto, null.

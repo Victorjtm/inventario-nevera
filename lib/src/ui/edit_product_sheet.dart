@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../app_services.dart';
 import '../models/inventory_item.dart';
 import '../models/ticket.dart';
+import '../services/product_photo_store.dart';
 import '../utils/format_money.dart';
+import 'product_photo.dart';
 
 const _unidades = ['ud', 'paquete', 'botella', 'bote', 'g', 'ml'];
 
@@ -12,12 +14,14 @@ const eliminarProducto = #eliminar;
 
 /// Hoja para editar un producto a mano. Al guardar devuelve el producto editado.
 class EditProductSheet extends StatefulWidget {
-  const EditProductSheet({super.key, required this.item, this.compras = const []});
+  const EditProductSheet({super.key, required this.item, this.compras = const [], this.fotos});
 
   final InventoryItem item;
 
   /// Historial de compras del producto (de los tickets), lo más reciente primero.
   final List<Purchase> compras;
+
+  final ProductPhotoStore? fotos;
 
   @override
   State<EditProductSheet> createState() => _EditProductSheetState();
@@ -30,6 +34,9 @@ class _EditProductSheetState extends State<EditProductSheet> {
       TextEditingController(text: widget.item.brand ?? '');
   late final TextEditingController _detalle =
       TextEditingController(text: widget.item.detail ?? '');
+  late final TextEditingController _formato =
+      TextEditingController(text: widget.item.format ?? '');
+  late bool _conFoto = widget.item.photo != null;
   late int? _cantidad = widget.item.quantity;
   late String? _unidad = widget.item.unit;
   late String _stock = widget.item.stock;
@@ -42,6 +49,7 @@ class _EditProductSheetState extends State<EditProductSheet> {
     _nombre.dispose();
     _marca.dispose();
     _detalle.dispose();
+    _formato.dispose();
     super.dispose();
   }
 
@@ -55,6 +63,7 @@ class _EditProductSheetState extends State<EditProductSheet> {
     }
     final marca = _marca.text.trim();
     final detalle = _detalle.text.trim();
+    final formato = _formato.text.trim();
     final editado = widget.item.copyWith(
       displayName: nombre,
       category: _categoria,
@@ -71,6 +80,9 @@ class _EditProductSheetState extends State<EditProductSheet> {
       isStaple: _imprescindible,
       updatedAt: DateTime.now().toUtc().toIso8601String(),
       manualEdit: true,
+      format: formato,
+      clearFormat: formato.isEmpty,
+      clearPhoto: !_conFoto,
     );
     Navigator.of(context).pop(editado);
   }
@@ -112,6 +124,22 @@ class _EditProductSheetState extends State<EditProductSheet> {
             children: [
               Text('Editar producto', style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 12),
+              if (_conFoto && widget.fotos != null)
+                Row(
+                  children: [
+                    GestureDetector(
+                      onTap: () => verFoto(context, widget.fotos!.file(widget.item.photo!)),
+                      child: ProductPhoto(item: widget.item, almacen: widget.fotos, lado: 120),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: TextButton(
+                        onPressed: () => setState(() => _conFoto = false),
+                        child: const Text('Quitar la foto'),
+                      ),
+                    ),
+                  ],
+                ),
               TextField(
                 controller: _nombre,
                 decoration: const InputDecoration(labelText: 'Nombre'),
@@ -125,6 +153,11 @@ class _EditProductSheetState extends State<EditProductSheet> {
               TextField(
                 controller: _detalle,
                 decoration: const InputDecoration(labelText: 'Descripción (opcional)', hintText: 'tacos para guisar'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _formato,
+                decoration: const InputDecoration(labelText: 'Contenido del envase (opcional)', hintText: '1 L, 500 g'),
               ),
               const SizedBox(height: 8),
               Row(
@@ -185,6 +218,7 @@ class _EditProductSheetState extends State<EditProductSheet> {
                   Expanded(
                     child: DropdownButtonFormField<String?>(
                       initialValue: _unidad,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Unidad'),
                       items: [
                         const DropdownMenuItem<String?>(value: null, child: Text('Sin unidad')),

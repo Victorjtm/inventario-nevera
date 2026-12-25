@@ -5,7 +5,7 @@ import '../models/ticket.dart';
 import '../services/gastos_service.dart';
 import '../utils/format_money.dart';
 
-/// Un ticket guardado: sus fotos y sus líneas. Se puede borrar.
+/// Un ticket guardado: sus fotos y sus líneas. Se puede borrar y corregir cada línea.
 /// Devuelve true al cerrarse si se ha borrado.
 class TicketDetailScreen extends StatefulWidget {
   const TicketDetailScreen({super.key, required this.services, required this.ticket, this.nombres = const {}});
@@ -22,14 +22,40 @@ class TicketDetailScreen extends StatefulWidget {
 
 class _TicketDetailScreenState extends State<TicketDetailScreen> {
   List<Purchase>? _lineas;
+  String? _comprador;
 
-  SavedTicket get _t => widget.ticket;
+  late SavedTicket _t = widget.ticket;
 
   @override
   void initState() {
     super.initState();
     widget.services.db.listTicketPurchases(_t.id).then((l) {
       if (mounted) setState(() => _lineas = l);
+    });
+    widget.services.hogar.personas(todas: true).then((personas) {
+      for (final p in personas) {
+        if (p.id == _t.userId && mounted) setState(() => _comprador = p.name);
+      }
+    });
+  }
+
+  Future<void> _corregir(Purchase c) async {
+    final nuevo = await showDialog<({int unidades, double importe})>(
+      context: context,
+      builder: (_) => _CorregirLinea(
+        nombre: widget.nombres[c.productKey] ?? GastosService.nombreDeCompra(c),
+        compra: c,
+      ),
+    );
+    if (nuevo == null) return;
+    final db = widget.services.db;
+    await db.correctPurchase(c.id, quantity: nuevo.unidades, amount: nuevo.importe);
+    final lineas = await db.listTicketPurchases(_t.id);
+    final ticket = await db.findTicket(_t.id);
+    if (!mounted) return;
+    setState(() {
+      _lineas = lineas;
+      _t = ticket ?? _t;
     });
   }
 
@@ -101,6 +127,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
               subtitle: Text([
                 _fechaLarga(_t.date),
                 '${_t.lineCount} ${_t.lineCount == 1 ? 'artículo' : 'artículos'}',
+                if (_comprador != null) 'compra de $_comprador',
                 if (diferencia >= 0.01) 'en el ticket pone ${euros(_t.printedTotal!)}',
               ].join(' · ')),
             ),
@@ -134,12 +161,14 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
             ),
           ],
           const SizedBox(height: 12),
+          Text('Toca una línea para corregir su importe.', style: tema.textTheme.bodySmall),
           if (lineas == null)
             const Center(child: CircularProgressIndicator())
           else
             for (final c in lineas)
               ListTile(
                 contentPadding: EdgeInsets.zero,
+                onTap: () => _corregir(c),
                 title: Text(widget.nombres[c.productKey] ?? GastosService.nombreDeCompra(c)),
                 subtitle: Text(c.text),
                 trailing: Column(
@@ -158,6 +187,78 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
               ),
         ],
       ),
+    );
+  }
+}
+
+/// Unidades e importe total de una línea; enseña a cuánto sale cada unidad.
+class _CorregirLinea extends StatefulWidget {
+  const _CorregirLinea({required this.nombre, required this.compra});
+
+  final String nombre;
+  final Purchase compra;
+
+  @override
+  State<_CorregirLinea> createState() => _CorregirLineaState();
+}
+
+class _CorregirLineaState extends State<_CorregirLinea> {
+  late int _unidades = widget.compra.quantity < 1 ? 1 : widget.compra.quantity;
+  late final _importe =
+      TextEditingController(text: widget.compra.amount.toStringAsFixed(2).replaceAll('.', ','));
+
+  @override
+  void dispose() {
+    _importe.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final importe = leerPrecio(_importe.text);
+    return AlertDialog(
+      title: Text(widget.nombre),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Menos',
+                icon: const Icon(Icons.remove_circle_outline),
+                onPressed: _unidades <= 1 ? null : () => setState(() => _unidades--),
+              ),
+              Text('$_unidades ud'),
+              IconButton(
+                tooltip: 'Más',
+                icon: const Icon(Icons.add_circle_outline),
+                onPressed: _unidades >= 99 ? null : () => setState(() => _unidades++),
+              ),
+            ],
+          ),
+          TextField(
+            controller: _importe,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Importe total', suffixText: '€'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 8),
+          Text(importe == null ? 'Escribe lo que pagaste en total.' : 'Sale a ${euros(importe / _unidades)} la unidad.'),
+          const SizedBox(height: 8),
+          Text('Mi nevera no cambia.', style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancelar')),
+        FilledButton(
+          onPressed: importe == null
+              ? null
+              : () => Navigator.of(context).pop((unidades: _unidades, importe: importe)),
+          child: const Text('Guardar'),
+        ),
+      ],
     );
   }
 }

@@ -87,10 +87,19 @@ Deno.test("descarta líneas sin nombre o sin importe y corrige categoría y cant
   assertEquals(r.valor.lineas[0].importe, 1.69);
 });
 
-Deno.test("una fecha con otro formato queda en null", () => {
-  const r = validarRespuesta(JSON.stringify({ fecha: "05/12/2026", lineas: [] }), []);
-  if (!r.ok) throw new Error("debería validar");
-  assertEquals(r.valor.fecha, null);
+Deno.test("la fecha se entiende como la imprimen los tickets", () => {
+  const leer = (fecha: unknown) => {
+    const r = validarRespuesta(JSON.stringify({ fecha, lineas: [] }), []);
+    if (!r.ok) throw new Error("debería validar");
+    return r.valor.fecha;
+  };
+  assertEquals(leer("05/12/2026"), "2026-12-05");
+  assertEquals(leer("23/12/2026 12:21"), "2026-12-23");
+  assertEquals(leer("5-10-26"), "2026-10-05");
+  assertEquals(leer("2026-12-23T12:21"), "2026-12-23");
+  assertEquals(leer("31/02/2026"), null);
+  assertEquals(leer("diciembre"), null);
+  assertEquals(leer(null), null);
 });
 
 Deno.test("una respuesta que no es JSON da respuesta_invalida", () => {

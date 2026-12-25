@@ -10,6 +10,7 @@ class ShoppingListItem {
     this.quantity = 1,
     this.checked = false,
     this.checkedAt,
+    this.userId,
   });
 
   final String id;
@@ -22,6 +23,9 @@ class ShoppingListItem {
   final bool checked;
   final String? checkedAt;
 
+  /// Quién lo apuntó. null en lo anterior a las personas de la casa.
+  final String? userId;
+
   ShoppingListItem copyWith({bool? checked, String? checkedAt, bool clearCheckedAt = false}) =>
       ShoppingListItem(
         id: id,
@@ -33,6 +37,7 @@ class ShoppingListItem {
         quantity: quantity,
         checked: checked ?? this.checked,
         checkedAt: clearCheckedAt ? null : (checkedAt ?? this.checkedAt),
+        userId: userId,
       );
 
   Map<String, Object?> toRow() => {
@@ -45,6 +50,7 @@ class ShoppingListItem {
         'checked': checked ? 1 : 0,
         'created_at': createdAt,
         'checked_at': checkedAt,
+        'user_id': userId,
       };
 
   factory ShoppingListItem.fromRow(Map<String, Object?> row) => ShoppingListItem(
@@ -57,5 +63,6 @@ class ShoppingListItem {
         checked: (row['checked'] as int? ?? 0) == 1,
         createdAt: row['created_at']! as String,
         checkedAt: row['checked_at'] as String?,
+        userId: row['user_id'] as String?,
       );
 }

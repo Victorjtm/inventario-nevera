@@ -236,6 +236,7 @@ class SavedTicket {
     this.printedTotal,
     this.mode = 'anterior',
     this.photos = const [],
+    this.userId,
   });
 
   final String id;
@@ -258,6 +259,9 @@ class SavedTicket {
   final List<String> photos;
   final String createdAt; // ISO 8601
 
+  /// Quién hizo la compra.
+  final String? userId;
+
   Map<String, Object?> toRow() => {
         'id': id,
         'date': date,
@@ -267,6 +271,7 @@ class SavedTicket {
         'line_count': lineCount,
         'mode': mode,
         'photos': photos.join('\n'),
+        'user_id': userId,
         'created_at': createdAt,
       };
 
@@ -281,6 +286,7 @@ class SavedTicket {
       lineCount: row['line_count'] as int? ?? 0,
       mode: row['mode'] as String? ?? 'anterior',
       photos: fotos.isEmpty ? const [] : fotos.split('\n'),
+      userId: row['user_id'] as String?,
       createdAt: row['created_at']! as String,
     );
   }

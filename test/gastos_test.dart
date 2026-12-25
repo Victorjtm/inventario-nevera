@@ -196,13 +196,52 @@ void main() {
       expect(await fotos.file(r.ticketId!, '1.jpg').exists(), isFalse);
     });
 
+    group('corregir una línea', () {
+      Future<void> solomillo() async {
+        const id = 'tk-foto-1';
+        await db.savePurchase(_compra('2026-12-23', 'solomillo|finura', 158.08, store: 'Costco', ticket: id, quantity: 4));
+        await db.savePurchase(_compra('2026-12-23', 'berlinas', 7.99, store: 'Costco', ticket: id));
+        await db.saveTicket(const SavedTicket(
+          id: id, date: '2026-12-23', store: 'Costco', total: 166.07, lineCount: 2, mode: 'fotos',
+          createdAt: '2026-12-23T10:00:00.000Z',
+        ));
+        await db.savePrice(const KnownPrice(
+          nameKey: 'solomillo|finura', unitPrice: 39.52, store: 'Costco', updatedAt: '2026-12-23T10:00:00.000Z',
+        ));
+        // De otra tienda: no es el precio de esta compra.
+        await db.savePrice(const KnownPrice(
+          nameKey: 'solomillo', unitPrice: 39.52, store: 'Lidl', updatedAt: '2026-12-24T10:00:00.000Z',
+        ));
+      }
+
+      test('cambia el importe, el total del ticket y su precio, sin mover la línea', () async {
+        await solomillo();
+        final linea = (await db.listTicketPurchases('tk-foto-1')).first;
+        await db.correctPurchase(linea.id, quantity: 4, amount: 39.52);
+
+        final lineas = await db.listTicketPurchases('tk-foto-1');
+        expect(lineas.map((l) => l.productKey), ['solomillo|finura', 'berlinas']);
+        expect([lineas.first.quantity, lineas.first.amount], [4, 39.52]);
+        expect((await db.findTicket('tk-foto-1'))!.total, 47.51);
+        final precios = await db.listPrices();
+        expect(precios['solomillo|finura']!.unitPrice, closeTo(9.88, 0.001));
+        expect(precios['solomillo']!.unitPrice, 39.52);
+      });
+
+      test('una compra que no existe no cambia nada', () async {
+        await solomillo();
+        await db.correctPurchase('otra', quantity: 1, amount: 1);
+        expect((await db.findTicket('tk-foto-1'))!.total, 166.07);
+      });
+    });
+
     test('el id del ticket solo lleva letras, números y guiones', () {
       final id = TicketService.idTicket('2026-12-09', 'Bon Àrea / C.', ticket.lineas);
       expect(id, matches(RegExp(r'^tk-2026-12-09-[0-9a-f]{8}$')));
     });
   });
 
-  test('abrir una base v6 la migra a v7 sin perder las compras', () async {
+  test('abrir una base v6 la migra a la actual sin perder las compras', () async {
     sqfliteFfiInit();
     final carpeta = await Directory.systemTemp.createTemp('migracion');
     final ruta = '${carpeta.path}/v6.db';
@@ -211,6 +250,8 @@ void main() {
       options: OpenDatabaseOptions(
         version: 6,
         onCreate: (d, _) async {
+          // Toda base real tiene la tabla de productos (aquí bastan estas columnas).
+          await d.execute('CREATE TABLE inventory (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE)');
           await d.execute('''
             CREATE TABLE purchases (
               id TEXT PRIMARY KEY, product_key TEXT NOT NULL, name_key TEXT NOT NULL, text TEXT NOT NULL,

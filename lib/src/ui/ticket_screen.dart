@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_services.dart';
+import '../models/hogar.dart';
 import '../models/inventory_item.dart';
 import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
@@ -16,6 +17,7 @@ import '../services/ticket_service.dart';
 import '../services/vision_client.dart' show VisionException;
 import '../utils/format_money.dart';
 import '../utils/normalize_key.dart';
+import 'product_photo.dart';
 
 /// Opción «es un producto nuevo» al elegir a qué producto de casa va una línea.
 const _productoNuevo = #nuevo;
@@ -33,9 +35,15 @@ enum _Modo {
 /// tras la revisión del usuario, guarda precios y la lista «Del ticket». Con el
 /// ticket de la compra de hoy también propone qué meter en Mi nevera.
 class TicketScreen extends StatefulWidget {
-  const TicketScreen({super.key, required this.services});
+  const TicketScreen({super.key, required this.services, this.revision, this.compraDeHoy = false});
 
   final AppServices services;
+
+  /// Ticket ya leído con el que abrir la revisión. Solo para tests.
+  final Ticket? revision;
+
+  /// Empieza en «Compra de hoy».
+  final bool compraDeHoy;
 
   @override
   State<TicketScreen> createState() => _TicketScreenState();
@@ -44,7 +52,7 @@ class TicketScreen extends StatefulWidget {
 class _TicketScreenState extends State<TicketScreen> {
   final _picker = ImagePicker();
   final List<XFile> _fotos = [];
-  _Modo _modo = _Modo.anterior;
+  late _Modo _modo = widget.compraDeHoy ? _Modo.hoy : _Modo.anterior;
   bool _leyendo = false;
   bool _guardando = false;
   String? _error;
@@ -54,6 +62,75 @@ class _TicketScreenState extends State<TicketScreen> {
   List<FridgeEntry> _nevera = [];
   List<ShoppingListItem> _pendientes = [];
   List<InventoryItem> _inventario = [];
+
+  /// Día de la compra, AAAA-MM-DD. null = no se ha leído: hay que elegirlo antes de guardar.
+  String? _fecha;
+
+  /// Los productos de este ticket ya se sumaron a Mi nevera.
+  bool _repetido = false;
+  List<HomeUser> _personas = [];
+  String? _comprador;
+
+  @override
+  void initState() {
+    super.initState();
+    final t = widget.revision;
+    if (t != null) _abrirRevision(t, const [], const [], const {});
+  }
+
+  /// Prepara la revisión de un ticket leído.
+  Future<void> _abrirRevision(
+    Ticket ticket,
+    List<ShoppingListItem> pendientes,
+    List<InventoryItem> inventario,
+    Map<String, String> enlaces,
+  ) async {
+    final hogar = widget.services.hogar;
+    final lineas = TicketService.revisar(ticket, pendientes, inventario: inventario, enlaces: enlaces);
+    final nevera =
+        _modo == _Modo.hoy ? await TicketService(widget.services.db).proponerNevera(lineas) : <FridgeEntry>[];
+    final personas = await hogar.personas();
+    final actual = await hogar.actual();
+    final fecha = TicketService.fechaValida(ticket.fecha, hoy: DateTime.now());
+    final repetido = await _yaEntro(ticket, fecha);
+    if (!mounted) return;
+    setState(() {
+      _pendientes = pendientes;
+      _inventario = inventario;
+      _lineas = lineas;
+      _nevera = nevera;
+      _personas = personas;
+      _comprador = actual?.id;
+      _fecha = fecha;
+      _repetido = repetido;
+      _ticket = ticket;
+    });
+  }
+
+  Future<bool> _yaEntro(Ticket t, String? fecha) async =>
+      fecha != null &&
+      await TicketService(widget.services.db).yaEntro(fecha: fecha, comercio: t.comercio, lineas: t.lineas);
+
+  /// Devuelve true si se ha elegido una fecha.
+  Future<bool> _elegirFecha() async {
+    final hoy = DateTime.now();
+    final elegida = await showDatePicker(
+      context: context,
+      helpText: 'Fecha del ticket',
+      initialDate: _fecha == null ? hoy : DateTime.parse(_fecha!),
+      firstDate: DateTime(2000),
+      lastDate: hoy,
+    );
+    if (elegida == null) return false;
+    final fecha = TicketService.diaIso(elegida);
+    final repetido = await _yaEntro(_ticket!, fecha);
+    if (!mounted) return false;
+    setState(() {
+      _fecha = fecha;
+      _repetido = repetido;
+    });
+    return true;
+  }
 
   /// Las fotos tal como se enviaron a leer: son las que se guardan con el ticket.
   List<Uint8List> _fotosLeidas = [];
@@ -110,19 +187,8 @@ class _TicketScreenState extends State<TicketScreen> {
             ? 'Las fotos no parecen un ticket de compra.'
             : 'No se ha podido leer ningún artículo. Prueba con fotos más nítidas.';
       } else {
-        final lineas = TicketService.revisar(ticket, pendientes, inventario: inventario, enlaces: enlaces);
-        final nevera = _modo == _Modo.hoy
-            ? await TicketService(db).proponerNevera(lineas)
-            : <FridgeEntry>[];
-        if (!mounted) return;
-        setState(() {
-          _fotosLeidas = [for (final f in preparadas) base64Decode(f)];
-          _pendientes = pendientes;
-          _inventario = inventario;
-          _lineas = lineas;
-          _nevera = nevera;
-          _ticket = ticket;
-        });
+        _fotosLeidas = [for (final f in preparadas) base64Decode(f)];
+        await _abrirRevision(ticket, pendientes, inventario, enlaces);
       }
     } on VisionException catch (e) {
       _error = e.codigo == 'limite' ? 'Has alcanzado el límite de tickets de hoy.' : mensajeError(e.codigo);
@@ -142,14 +208,27 @@ class _TicketScreenState extends State<TicketScreen> {
   static Future<String> _prepararEnSegundoPlano(ImagePrepService prep, Uint8List bytes) =>
       Isolate.run(() => prep.prepare(bytes).base64);
 
+  /// Las unidades entran en Mi nevera: compra de hoy que no se había guardado ya.
+  bool get _llenaNevera => _modo == _Modo.hoy && !_repetido;
+
   Future<void> _guardar() async {
+    // Sin fecha no se guarda: con la de hoy, el gasto y los precios quedarían mal.
+    if (_fecha == null && !await _elegirFecha()) return;
+    if (!mounted) return;
+    var llenar = _llenaNevera;
+    if (llenar && TicketService.esAntiguo(_fecha!, hoy: DateTime.now())) {
+      final sumar = await _confirmarAntiguo();
+      if (sumar == null || !mounted) return;
+      llenar = sumar;
+    }
     setState(() => _guardando = true);
     final r = await TicketService(widget.services.db).guardar(
       lineas: _lineas,
       comercio: _ticket?.comercio,
       now: DateTime.now(),
-      nevera: _modo == _Modo.hoy ? _nevera : null,
-      fecha: _ticket?.fecha,
+      nevera: llenar ? _nevera : null,
+      fecha: _fecha,
+      comprador: _comprador,
       totalImpreso: _ticket?.total,
       fotos: _fotosLeidas,
       almacenFotos: widget.services.ticketPhotos,
@@ -164,6 +243,23 @@ class _TicketScreenState extends State<TicketScreen> {
     ));
     Navigator.of(context).pop();
   }
+
+  /// Un ticket de hace días como «Compra de hoy»: true = sumar a Mi nevera, false = solo
+  /// precios, null = no guardar todavía.
+  Future<bool?> _confirmarAntiguo() => showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: const Text('Este ticket no es reciente'),
+          content: Text(
+            'Es del ${_fechaCorta(_fecha!)}. Si lo sumas, Mi nevera tendrá productos que quizá ya os habéis comido.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(d).pop(), child: const Text('Volver')),
+            TextButton(onPressed: () => Navigator.of(d).pop(true), child: const Text('Sumar a Mi nevera')),
+            FilledButton(onPressed: () => Navigator.of(d).pop(false), child: const Text('Solo precios')),
+          ],
+        ),
+      );
 
   /// Relaciona a mano un artículo del ticket con un producto de la lista.
   Future<void> _relacionar(TicketReviewLine linea) async {
@@ -217,9 +313,9 @@ class _TicketScreenState extends State<TicketScreen> {
               ),
               for (final p in [...parecidos, ...resto])
                 ListTile(
-                  leading: Icon(
-                    p.key == linea.producto?.key ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-                  ),
+                  leading: ProductPhoto(item: p, almacen: widget.services.productPhotos?.fotos),
+                  selected: p.key == linea.producto?.key,
+                  trailing: p.key == linea.producto?.key ? const Icon(Icons.check) : null,
                   title: Text(_nombreProducto(p)),
                   subtitle: p.quantity == null ? null : Text('Tienes ${p.quantity} ${p.unit ?? 'ud'}'),
                   onTap: () => Navigator.of(hoja).pop(p),
@@ -258,6 +354,10 @@ class _TicketScreenState extends State<TicketScreen> {
         padding: const EdgeInsets.only(top: 2),
         child: Row(
           children: [
+            if (p?.photo != null) ...[
+              ProductPhoto(item: p!, almacen: widget.services.productPhotos?.fotos, lado: 36),
+              const SizedBox(width: 6),
+            ],
             Icon(
               l.productoDudoso ? Icons.help_outline : Icons.kitchen_outlined,
               size: 16,
@@ -497,9 +597,40 @@ class _TicketScreenState extends State<TicketScreen> {
             children: [
               ListTile(
                 leading: const Icon(Icons.receipt_long),
-                title: Text([ticket.comercio ?? 'Ticket', if (ticket.fecha != null) _fecha(ticket.fecha!)].join(' · ')),
+                title: Text(ticket.comercio ?? 'Ticket'),
                 subtitle: Text('${_lineas.length} artículos · ${euros(total)}'),
               ),
+              ListTile(
+                leading: const Icon(Icons.event),
+                title: Text(_fecha == null ? 'Elige la fecha del ticket' : 'Fecha: ${_fechaCorta(_fecha!)}'),
+                subtitle: _fecha == null
+                    ? Text(
+                        'No se ha podido leer. Hace falta para guardar.',
+                        style: TextStyle(color: Theme.of(context).colorScheme.error),
+                      )
+                    : const Text('Toca para cambiarla'),
+                trailing: const Icon(Icons.edit_calendar),
+                onTap: _guardando ? null : _elegirFecha,
+              ),
+              if (_personas.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.person_outline),
+                  title: const Text('Quién ha comprado'),
+                  trailing: DropdownButton<String>(
+                    value: _comprador,
+                    onChanged: (v) => setState(() => _comprador = v),
+                    items: [for (final p in _personas) DropdownMenuItem(value: p.id, child: Text(p.name))],
+                  ),
+                ),
+              if (_modo == _Modo.hoy && _repetido)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text(
+                    'Los productos de este ticket ya están sumados en Mi nevera. '
+                    'Si lo guardas, no se suman otra vez.',
+                    style: TextStyle(color: Colors.orange.shade800, fontSize: 13),
+                  ),
+                ),
               if (descuadre || ticket.warnings.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -546,7 +677,7 @@ class _TicketScreenState extends State<TicketScreen> {
                     title: Text(p.displayName),
                   ),
               ],
-              if (_modo == _Modo.hoy) ...[
+              if (_llenaNevera) ...[
                 const Divider(height: 32),
                 _cabecera('Se añadirá a Mi nevera ($paraNevera de ${_nevera.length})'),
                 const Padding(
@@ -574,7 +705,7 @@ class _TicketScreenState extends State<TicketScreen> {
                 Expanded(
                   child: FilledButton(
                     onPressed: _guardando ? null : _guardar,
-                    child: Text(_modo == _Modo.hoy ? 'Guardar y llenar la nevera' : 'Guardar precios'),
+                    child: Text(_llenaNevera ? 'Guardar y llenar la nevera' : 'Guardar precios'),
                   ),
                 ),
               ],
@@ -676,7 +807,7 @@ class _TicketScreenState extends State<TicketScreen> {
   static String _mayuscula(String t) => t.isEmpty ? t : '${t[0].toUpperCase()}${t.substring(1)}';
 
   /// "2026-12-05" → "05/12/2026".
-  static String _fecha(String iso) {
+  static String _fechaCorta(String iso) {
     final p = iso.split('-');
     return p.length == 3 ? '${p[2]}/${p[1]}/${p[0]}' : iso;
   }

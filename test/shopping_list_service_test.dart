@@ -1,5 +1,6 @@
 import 'package:inventario_nevera/src/data/inventory_db.dart';
 import 'package:inventario_nevera/src/models/inventory_item.dart';
+import 'package:inventario_nevera/src/services/hogar_service.dart';
 import 'package:inventario_nevera/src/services/shopping_list_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:test/test.dart';
@@ -67,7 +68,7 @@ void main() {
   test('«se ha acabado» deja el producto agotado y lo añade a la lista', () async {
     await db.insertInventoryItem(_producto('huevo', 'medio'));
 
-    await lista.seAcabo(key: 'huevo', displayName: 'Huevo', category: 'lacteos', now: _ahora);
+    await HogarService(db).seAcabo('huevo', now: _ahora);
 
     expect((await db.findInventoryByKey('huevo'))!.stock, 'agotado');
     final enLista = await db.listShopping();
