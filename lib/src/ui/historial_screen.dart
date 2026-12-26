@@ -23,7 +23,14 @@ class _HistorialScreenState extends State<HistorialScreen> {
   @override
   void initState() {
     super.initState();
+    widget.services.casa?.cambios.addListener(_cargar);
     _cargar();
+  }
+
+  @override
+  void dispose() {
+    widget.services.casa?.cambios.removeListener(_cargar);
+    super.dispose();
   }
 
   Future<void> _cargar() async {

@@ -5,9 +5,11 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
     <application
-        android:label="inventario_nevera"
+        android:label="${nombreApp}"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:dataExtractionRules="@xml/copia_seguridad"
+        android:fullBackupContent="@xml/copia_seguridad_antigua">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -59,7 +59,7 @@ Los movimientos no se editan ni se borran: deshacer es otro movimiento. `product
 - Si el mismo ticket (mismas líneas, o mismo día, tienda y total) ya entró en Mi nevera, avisa y no vuelve a sumar unidades.
 - Corregir o borrar un ticket sigue sin cambiar Mi nevera.
 
-## 6. Preparado para la nube (no se hace ahora)
+## 6. Preparado para la nube (ver `ARQUITECTURA_VARIOS_MOVILES.md`)
 - Los UUID permiten juntar datos de varios móviles sin choques.
 - Se sincronizan movimientos, no solo el resultado: si dos personas gastan una leche a la vez, se restan dos.
 - Supabase: casa, invitación por código, acceso propio de cada persona y reglas para que cada casa vea solo lo suyo.

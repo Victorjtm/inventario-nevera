@@ -4,6 +4,7 @@ import '../app_services.dart';
 import '../models/scan_session.dart';
 import '../services/compra_foto_store.dart';
 import 'capture_screen.dart';
+import 'casa_screen.dart';
 import 'compra_screen.dart';
 import 'compras_screen.dart';
 import 'cook_screen.dart';
@@ -38,13 +39,42 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _cargarPendiente();
+    widget.services.casa?.cambios.addListener(_alRecibir);
     WidgetsBinding.instance.addPostFrameCallback((_) => _pedirPrimeraPersona());
+  }
+
+  @override
+  void dispose() {
+    widget.services.casa?.cambios.removeListener(_alRecibir);
+    super.dispose();
+  }
+
+  void _alRecibir() {
+    if (mounted) setState(() => _visita++);
   }
 
   /// La primera vez se pregunta quién usa la app. Se puede dejar para luego.
   Future<void> _pedirPrimeraPersona() async {
     final hogar = widget.services.hogar;
+    final casa = widget.services.casa;
     if ((await hogar.personas()).isNotEmpty || !mounted) return;
+    // Recién entrado en una casa, las personas están llegando.
+    if (casa?.sesion != null) return;
+    if (casa != null) {
+      final conCodigo = await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: const Text('¿Te han dado un código?'),
+          content: const Text('Si alguien de tu casa ya usa la app, puedes entrar en su nevera con un código.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(d).pop(false), child: const Text('Empezar mi nevera')),
+            FilledButton(onPressed: () => Navigator.of(d).pop(true), child: const Text('Tengo un código')),
+          ],
+        ),
+      );
+      if (conCodigo == null || !mounted) return;
+      if (conCodigo) return entrarConCodigo(context, casa);
+    }
     if (await editarPersona(context, hogar) && mounted) setState(() => _visita++);
   }
 
@@ -87,6 +117,7 @@ class _HomeScreenState extends State<HomeScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (widget.services.casa case final casa? when casa.sesion != null) EstadoCasa(casa: casa),
           if (_pendiente != null)
             Card(
               child: ListTile(
@@ -159,6 +190,14 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: const Icon(Icons.menu_book),
             label: const Text('Mis recetas'),
           ),
+          if (widget.services.casa case final casa?) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => _ir(CasaScreen(services: widget.services)),
+              icon: const Icon(Icons.devices),
+              label: Text(casa.sesion == null ? 'Usar en varios móviles' : 'Móviles de la casa'),
+            ),
+          ],
         ],
       ),
     );

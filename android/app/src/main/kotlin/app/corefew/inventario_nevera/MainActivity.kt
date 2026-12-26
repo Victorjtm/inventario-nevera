@@ -1,5 +1,6 @@
 package app.corefew.inventario_nevera
 
+import android.content.Context
 import android.os.Build
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -14,6 +15,14 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var canal: MethodChannel? = null
     private var comprando = false
+
+    /**
+     * El motor de Flutter vive lo que el proceso, no lo que la pantalla. Al salir con «atrás»
+     * Android destruye la pantalla y deja el proceso: con un motor nuevo cada vez, lo que se
+     * estaba guardando quedaba a medias con la base ocupada y la app volvía en blanco.
+     */
+    override fun provideFlutterEngine(context: Context): FlutterEngine =
+        motor ?: FlutterEngine(context.applicationContext).also { motor = it }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,5 +62,9 @@ class MainActivity : FlutterActivity() {
             canal?.invokeMethod("volumen", boton)
         }
         return true
+    }
+
+    private companion object {
+        var motor: FlutterEngine? = null
     }
 }

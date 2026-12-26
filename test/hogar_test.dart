@@ -237,7 +237,7 @@ void main() {
     });
   });
 
-  test('una base v8 pasa a v9 sin perder datos y con el historial vacío', () async {
+  test('una base v8 se actualiza sin perder datos y con el historial vacío', () async {
     final carpeta = await Directory.systemTemp.createTemp('v8');
     final ruta = '${carpeta.path}/v8.db';
     var d = await InventoryDb.open(path: ruta, factory: databaseFactoryFfi);
@@ -247,8 +247,11 @@ void main() {
     await d.close();
     // La deja como la creaba la versión anterior.
     final cruda = await databaseFactoryFfi.openDatabase(ruta);
+    final disparadores = await cruda.rawQuery("SELECT name FROM sqlite_master WHERE type = 'trigger'");
+    expect(disparadores, hasLength(27));
     for (final sql in [
-      'DROP TABLE users', 'DROP TABLE movements', 'DROP TABLE local_state',
+      for (final d in disparadores) 'DROP TRIGGER ${d['name']}',
+      'DROP TABLE outbox', 'DROP TABLE users', 'DROP TABLE movements', 'DROP TABLE local_state',
       'ALTER TABLE shopping DROP COLUMN user_id', 'ALTER TABLE tickets DROP COLUMN user_id', 'PRAGMA user_version = 8',
     ]) {
       await cruda.execute(sql);
@@ -263,6 +266,7 @@ void main() {
     await HogarService(d).crear('Ana', now: _ahora);
     await HogarService(d).gastar('leche', now: _ahora);
     expect((await d.listMovements()).single.unitsAfter, 7);
+    expect(await d.sync.pendientes(), 0, reason: 'sin casa no se prepara nada para enviar');
     await d.close();
     await carpeta.delete(recursive: true);
   });

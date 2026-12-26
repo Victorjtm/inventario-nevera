@@ -1,5 +1,7 @@
 import 'data/inventory_db.dart';
 import 'recipes/cooking_settings.dart';
+import 'models/casa.dart';
+import 'services/casa_service.dart';
 import 'services/compra_foto_store.dart';
 import 'services/hogar_service.dart';
 import 'services/image_prep_service.dart';
@@ -27,6 +29,7 @@ class AppServices {
     this.ticketPhotos,
     this.compras,
     this.productPhotos,
+    this.casa,
   }) : inventory = InventoryService(db),
         hogar = HogarService(db);
 
@@ -52,6 +55,15 @@ class AppServices {
 
   /// Asocia las fotos de las compras a los productos de Mi nevera. null en tests: sin fotos.
   final ProductPhotoService? productPhotos;
+
+  /// La casa compartida con otros móviles. null en tests: sin compartir.
+  final CasaService? casa;
+
+  /// Este móvil solo ve los productos y dice qué se ha gastado.
+  bool get soloNevera => casa?.sesion?.acceso == Acceso.nevera;
+
+  /// En un móvil invitado la persona es siempre la de la invitación.
+  bool get cambiaDePersona => switch (casa?.sesion?.acceso) { null || Acceso.dueno => true, _ => false };
 }
 
 /// Ubicaciones y niveles de stock tal como los guarda la base de datos.

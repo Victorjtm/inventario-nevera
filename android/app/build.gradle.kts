@@ -27,6 +27,13 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["nombreApp"] = "inventario_nevera"
+        // App aparte para probar sin tocar los datos de la de verdad:
+        // flutter build apk --android-project-arg prueba=true
+        if (project.hasProperty("prueba")) {
+            applicationIdSuffix = ".prueba"
+            manifestPlaceholders["nombreApp"] = "Mi nevera prueba"
+        }
     }
 
     buildTypes {

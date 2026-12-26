@@ -10,6 +10,7 @@ import '../models/scan_session.dart';
 import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
 import '../utils/uuid.dart';
+import 'sync_db.dart';
 
 /// Base de datos local (SQLite vía sqflite).
 class InventoryDb {
@@ -17,7 +18,7 @@ class InventoryDb {
 
   final Database _db;
 
-  static const int schemaVersion = 9;
+  static const int schemaVersion = 10;
 
   /// Abre (o crea) la base. En tests se pasa una [factory] en memoria.
   static Future<InventoryDb> open({
@@ -82,6 +83,10 @@ class InventoryDb {
             }
             await _crearTablasHogar(db);
           }
+          // v10: cola de lo que falta por enviar a la casa.
+          if (antigua < 10) {
+            await SyncDb.crear(db);
+          }
         },
       ),
     );
@@ -89,6 +94,9 @@ class InventoryDb {
   }
 
   Future<void> close() => _db.close();
+
+  /// Lo que se comparte con los demás móviles de la casa.
+  late final SyncDb sync = SyncDb(_db);
 
   /// Guarda una receta (crea o reemplaza por id).
   Future<void> saveRecipe(Recipe receta) async {
@@ -643,6 +651,7 @@ class InventoryDb {
     await _crearTablaTickets(db);
     await _crearTablaFotosCompra(db);
     await _crearTablasHogar(db);
+    await SyncDb.crear(db);
   }
 
   static Future<void> _crearTablasHogar(Database db) async {

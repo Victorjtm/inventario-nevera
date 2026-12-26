@@ -49,11 +49,13 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
+    widget.services.casa?.cambios.addListener(_cargar);
     _cargar();
   }
 
   @override
   void dispose() {
+    widget.services.casa?.cambios.removeListener(_cargar);
     _tabs.dispose();
     super.dispose();
   }

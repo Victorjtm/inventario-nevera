@@ -85,3 +85,13 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - Ticket: fecha siempre visible y editable; si no se lee, hay que elegirla (`fechaValida`). «Compra de hoy» de más de 3 días avisa y el mismo ticket no suma dos veces (`yaEntro`). Guarda quién ha comprado.
 - `leer-ticket` admite fechas DD/MM/AAAA (`fechaIso`); desplegada el 2026-12-25.
 - `MaterialApp` en español (`GlobalMaterialLocalizations`, incluido en `material_ui`).
+
+### La casa en varios móviles
+- Diseño en `docs/ARQUITECTURA_VARIOS_MOVILES.md`. Migración `20261226100000_hogar.sql` aplicada y función `hogar` desplegada el 2026-12-25. Probada en el Xiaomi y el Oppo con «Mi nevera prueba» el 2026-12-26 (gastar y «Se acabó»); falta probar deshacer y sin conexión, y crear la casa real.
+- Accesos (`Acceso`): `nevera` (solo `nevera_screen`: ver productos, «Gastar 1», «Se acabó» y deshacer lo suyo), `completo` (toda la app) y `dueno` (invita, quita y cambia accesos). Lo que no se puede ver **no se envía**: lo decide `hogar_sincronizar` en la base, no la app.
+- Servidor: toda la lógica en Postgres (`hogar_api` → `hogar_sincronizar` → `hogar_movimiento`), con la casa bloqueada. `hogar.ts` solo valida, crea llaves y códigos y guarda sus huellas. Una columna nueva que se comparta hay que añadirla a `hogar_columnas`.
+- Móvil: SQLite v10, `outbox` que rellenan disparadores (`SyncDb`). Unidades y nivel viajan solo como movimientos; la ficha, solo si cambia. `CasaService` sincroniza a los 2 s de un cambio y cada 15 s con la app abierta.
+- Quien crea la casa usa su base de siempre; quien se une, la carpeta `casa/`, que se borra al salir (`abrirServicios` en `main.dart`). La llave no entra en las copias de seguridad.
+- Tests: `deno test` usa un Postgres en memoria (PGlite) con las migraciones reales; `test/casa_varios_moviles_test.dart` arranca ese servidor con `npx deno` y simula varios móviles.
+- App de prueba, con otro id y sus propios datos: `flutter build apk --android-project-arg prueba=true …` («Mi nevera prueba»).
+- El motor de Flutter vive lo que el proceso (`MainActivity.provideFlutterEngine`): con uno nuevo al volver tras «atrás», sqflite se quedaba esperando una transacción a medias y la app salía en blanco. No quitarlo.

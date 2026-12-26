@@ -118,8 +118,8 @@ class _PersonaActualState extends State<PersonaActual> {
           constraints: const BoxConstraints(maxWidth: 96),
           child: Text(u?.name ?? '¿Quién eres?', overflow: TextOverflow.ellipsis),
         ),
-        tooltip: 'Cambiar de persona',
-        onPressed: _cambiar,
+        tooltip: widget.services.cambiaDePersona ? 'Cambiar de persona' : 'Tu persona en la casa',
+        onPressed: widget.services.cambiaDePersona ? _cambiar : () {},
       ),
     );
   }

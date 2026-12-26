@@ -132,6 +132,11 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
               ].join(' · ')),
             ),
           ),
+          if (_t.photos.isEmpty && widget.services.casa?.sesion != null)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Text('Si este ticket tiene fotos, están en el móvil que lo leyó.'),
+            ),
           if (_t.photos.isNotEmpty && almacen != null) ...[
             const SizedBox(height: 12),
             SizedBox(
