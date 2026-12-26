@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:sqflite/sqflite.dart';
 
@@ -11,6 +12,9 @@ import '../models/shopping_list_item.dart';
 import '../models/ticket.dart';
 import '../utils/uuid.dart';
 import 'sync_db.dart';
+
+/// Qué hay en una copia de la base.
+typedef RevisionDb = ({int version, int productos, int tickets, int recetas});
 
 /// Base de datos local (SQLite vía sqflite).
 class InventoryDb {
@@ -94,6 +98,48 @@ class InventoryDb {
   }
 
   Future<void> close() => _db.close();
+
+  /// Copia la base a [destino] sin cerrarla: en exclusiva, nadie escribe mientras tanto.
+  /// El archivo se da por bueno con [revisar].
+  Future<void> copiarA(String destino) => _db.transaction((txn) async {
+        for (final fin in ['', '-wal']) {
+          final f = File('${_db.path}$fin');
+          if (await f.exists()) await f.copy('$destino$fin');
+        }
+      }, exclusive: true);
+
+  /// Comprueba una copia de la base sin actualizarla y la deja en un solo archivo.
+  /// null = no es una base de esta app o está dañada. Solo para copias: puede modificarla.
+  static Future<RevisionDb?> revisar(String path, {DatabaseFactory? factory}) async {
+    final f = File(path);
+    if (!await f.exists() || await f.length() < 100) return null;
+    final cabecera = await f.openRead(0, 15).expand((b) => b).toList();
+    if (String.fromCharCodes(cabecera) != 'SQLite format 3') return null;
+    Database? db;
+    try {
+      db = await (factory ?? databaseFactory).openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final d = db;
+      await d.rawQuery('PRAGMA journal_mode = DELETE');
+      final integra = await d.rawQuery('PRAGMA integrity_check');
+      if (integra.length != 1 || integra.first.values.first != 'ok') return null;
+      final tablas = {
+        for (final r in await d.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'")) r['name'],
+      };
+      if (!tablas.containsAll(['inventory', 'shopping'])) return null;
+      Future<int> cuenta(String t) async =>
+          tablas.contains(t) ? Sqflite.firstIntValue(await d.rawQuery('SELECT COUNT(*) FROM $t')) ?? 0 : 0;
+      return (
+        version: await d.getVersion(),
+        productos: await cuenta('inventory'),
+        tickets: await cuenta('tickets'),
+        recetas: await cuenta('recipes'),
+      );
+    } on DatabaseException {
+      return null;
+    } finally {
+      await db?.close();
+    }
+  }
 
   /// Lo que se comparte con los demás móviles de la casa.
   late final SyncDb sync = SyncDb(_db);

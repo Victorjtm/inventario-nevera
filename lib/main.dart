@@ -14,6 +14,7 @@ import 'src/models/casa.dart';
 import 'src/services/casa_client.dart';
 import 'src/services/casa_service.dart';
 import 'src/services/compra_foto_store.dart';
+import 'src/services/copia_service.dart';
 import 'src/services/product_photo_client.dart';
 import 'src/services/product_photo_service.dart';
 import 'src/services/product_photo_store.dart';
@@ -169,12 +170,15 @@ Future<AppServices> abrirServicios(
       if (sesion.acceso == Acceso.nevera && await d.exists()) await d.delete(recursive: true);
     }
   }
+  final copia = unido ? null : CopiaService(base);
+  await copia?.alAbrir(ahora: DateTime.now());
   final db = await InventoryDb.open(path: p.join(carpetaDatos, 'inventario.db'));
   await db.sync.preparar(sesion);
   final deviceId = await _deviceId();
   final compras = CompraFotoStore(p.join(carpetaDatos, 'compras'));
   return AppServices(
     db: db,
+    copia: copia,
     vision: VisionClient(baseUrl: kApiBase, anonKey: kAnonKey, deviceId: deviceId),
     recipes: RecipeClient(baseUrl: kApiBase, anonKey: kAnonKey, deviceId: deviceId),
     tickets: TicketClient(baseUrl: kApiBase, anonKey: kAnonKey, deviceId: deviceId),

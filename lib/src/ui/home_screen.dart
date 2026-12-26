@@ -8,6 +8,7 @@ import 'casa_screen.dart';
 import 'compra_screen.dart';
 import 'compras_screen.dart';
 import 'cook_screen.dart';
+import 'copia_screen.dart';
 import 'gastos_screen.dart';
 import 'historial_screen.dart';
 import 'pantry_screen.dart';
@@ -196,6 +197,14 @@ class _HomeScreenState extends State<HomeScreen> {
               onPressed: () => _ir(CasaScreen(services: widget.services)),
               icon: const Icon(Icons.devices),
               label: Text(casa.sesion == null ? 'Usar en varios móviles' : 'Móviles de la casa'),
+            ),
+          ],
+          if (widget.services.copia != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => _ir(CopiaScreen(services: widget.services)),
+              icon: const Icon(Icons.save_alt),
+              label: const Text('Copia de seguridad'),
             ),
           ],
         ],

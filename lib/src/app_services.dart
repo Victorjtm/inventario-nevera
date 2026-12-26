@@ -3,6 +3,7 @@ import 'recipes/cooking_settings.dart';
 import 'models/casa.dart';
 import 'services/casa_service.dart';
 import 'services/compra_foto_store.dart';
+import 'services/copia_service.dart';
 import 'services/hogar_service.dart';
 import 'services/image_prep_service.dart';
 import 'services/product_photo_service.dart';
@@ -30,6 +31,7 @@ class AppServices {
     this.compras,
     this.productPhotos,
     this.casa,
+    this.copia,
   }) : inventory = InventoryService(db),
         hogar = HogarService(db);
 
@@ -58,6 +60,9 @@ class AppServices {
 
   /// La casa compartida con otros móviles. null en tests: sin compartir.
   final CasaService? casa;
+
+  /// Copias de seguridad. null en un móvil invitado: sus datos son los de la casa.
+  final CopiaService? copia;
 
   /// Este móvil solo ve los productos y dice qué se ha gastado.
   bool get soloNevera => casa?.sesion?.acceso == Acceso.nevera;

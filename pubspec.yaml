@@ -45,6 +45,7 @@ dependencies:
   pdf: ^3.13.1
   file_picker: ^13.6.3
   camera: ^0.12.2
+  archive: 4.7.1
 
 dev_dependencies:
   flutter_test:

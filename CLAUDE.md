@@ -95,3 +95,9 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - Tests: `deno test` usa un Postgres en memoria (PGlite) con las migraciones reales; `test/casa_varios_moviles_test.dart` arranca ese servidor con `npx deno` y simula varios móviles.
 - App de prueba, con otro id y sus propios datos: `flutter build apk --android-project-arg prueba=true …` («Mi nevera prueba»).
 - El motor de Flutter vive lo que el proceso (`MainActivity.provideFlutterEngine`): con uno nuevo al volver tras «atrás», sqflite se quedaba esperando una transacción a medias y la app salía en blanco. No quitarlo.
+
+### Copia de seguridad
+- `CopiaService` y `copia_screen` (inicio → «Copia de seguridad»; no en móviles invitados). ZIP con `copia.json` (manifiesto con tamaños y ajustes `cocina_*`), `inventario.db` y las fotos (`tickets`, `compras`, `productos`). Sin la llave de la casa ni `device_id`. Una carpeta de fotos nueva hay que añadirla a `_fotos`.
+- La copia se lee de vuelta antes de darla por buena. Recuperar: se comprueba en `restaurando/`, se confirma con `LISTO` y el cambio lo hace `alAbrir` con la base cerrada; lo anterior se aparta en `copias/recuperar-…` y un corte a medias se termina al abrir. No se puede con la casa en marcha.
+- Antes de cada subida de `schemaVersion`, `alAbrir` guarda sola la base en `copias/actualizar-…` (sin fotos). Se conservan las 3 últimas.
+- Probada en el Xiaomi con «Mi nevera prueba» el 2026-12-26: guardar, borrar la casa y recuperar. Recuperar no vuelve a crear la casa: hay que crearla e invitar otra vez.
