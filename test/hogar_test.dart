@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:inventario_nevera/src/data/inventory_db.dart';
+import 'package:inventario_nevera/src/models/product_reading.dart';
 import 'package:inventario_nevera/src/models/hogar.dart';
 import 'package:inventario_nevera/src/models/inventory_item.dart';
 import 'package:inventario_nevera/src/models/ticket.dart';
@@ -240,18 +241,30 @@ void main() {
   test('una base v8 se actualiza sin perder datos y con el historial vacío', () async {
     final carpeta = await Directory.systemTemp.createTemp('v8');
     final ruta = '${carpeta.path}/v8.db';
+    final lecturas = <String, String>{};
     var d = await InventoryDb.open(path: ruta, factory: databaseFactoryFfi);
     await d.insertInventoryItem(_item('leche', cantidad: 8));
     await ShoppingListService(d).add(key: 'pan', displayName: 'Pan', category: 'panaderia', reason: 'manual', now: _ahora);
     await d.saveTicket(const SavedTicket(id: 't', date: '2026-12-23', total: 217.63, lineCount: 67, createdAt: 'x'));
+    for (final (id, lectura) in [('sin', '{"nombre":"x","precio":null}'), ('con', '{"nombre":"x","precio":1.2}'), ('antigua', '{"nombre":"x"}')]) {
+      await d.insertInventoryItem(_item(id));
+      await d.savePhotoReading('c', '$id.jpg', const ProductReading(nombre: 'x'));
+      final p = (await d.findInventoryByKey(id))!.id;
+      await d.attachPhoto(productId: p, photo: '$id.jpg', purchaseId: 'c', file: '$id.jpg', ahoraIso: 'x');
+      lecturas[id] = lectura;
+    }
     await d.close();
     // La deja como la creaba la versión anterior.
     final cruda = await databaseFactoryFfi.openDatabase(ruta);
     final disparadores = await cruda.rawQuery("SELECT name FROM sqlite_master WHERE type = 'trigger'");
-    expect(disparadores, hasLength(27));
+    expect(disparadores, hasLength(29));
+    for (final MapEntry(:key, :value) in lecturas.entries) {
+      await cruda.update('purchase_photos', {'reading_json': value}, where: 'file = ?', whereArgs: ['$key.jpg']);
+    }
     for (final sql in [
       for (final d in disparadores) 'DROP TRIGGER ${d['name']}',
-      'DROP TABLE outbox', 'DROP TABLE users', 'DROP TABLE movements', 'DROP TABLE local_state',
+      'DROP TABLE outbox', 'DROP TABLE photo_files', 'ALTER TABLE inventory DROP COLUMN photo_id',
+      'ALTER TABLE inventory DROP COLUMN photo_private', 'ALTER TABLE tickets DROP COLUMN photo_ids', 'DROP TABLE users', 'DROP TABLE movements', 'DROP TABLE local_state',
       'ALTER TABLE shopping DROP COLUMN user_id', 'ALTER TABLE tickets DROP COLUMN user_id', 'PRAGMA user_version = 8',
     ]) {
       await cruda.execute(sql);
@@ -260,6 +273,11 @@ void main() {
 
     d = await InventoryDb.open(path: ruta, factory: databaseFactoryFfi);
     expect((await d.findInventoryByKey('leche'))!.quantity, 8);
+    // Solo se comparte con todos la foto que se leyó sin precio.
+    for (final (id, privada) in [('sin', false), ('con', true), ('antigua', true), ('leche', true)]) {
+      expect((await d.findInventoryByKey(id))!.photoPrivate, privada, reason: id);
+    }
+    expect((await d.findInventoryByKey('con'))!.photo, 'con.jpg');
     expect((await d.listShopping()).single.userId, isNull);
     expect((await d.listTickets()).single.total, 217.63);
     expect(await d.listMovements(), isEmpty);

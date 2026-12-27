@@ -39,11 +39,21 @@ Continúa `ARQUITECTURA_HOGAR.md` (personas y movimientos, ya hechos en local).
 ## 3. Qué se comparte
 | Se comparte | Se queda en cada móvil |
 |---|---|
-| Mi nevera, lista de la compra y «Del ticket» (según el acceso) | Fotos de tickets, de productos y de compras |
+| Mi nevera, lista de la compra y «Del ticket» (según el acceso) | Fotos originales del modo compra |
+| Fotos de productos y de tickets (según el acceso, ver «Fotos») | |
 | Personas y movimientos | Recetas guardadas y ajustes de cocina |
 | Tickets (día, tienda, total, líneas), precios y textos ya asignados | Escaneos y la persona elegida |
 
-Cada móvil recibe solo lo que permite su acceso (punto 1). En los demás móviles, un producto sin foto propia enseña su inicial. En un ticket se avisa de que las fotos están en el móvil que lo leyó.
+Cada móvil recibe solo lo que permite su acceso (punto 1). Mientras su foto no llega, un producto enseña su inicial.
+
+### Fotos
+
+- Van por detrás de los datos: el producto sale enseguida y su foto llega después. Cada móvil la guarda y se ve sin internet.
+- Las de productos las ven todos, salvo las privadas (`photo_private`): las que tienen un precio leído o no se sabe si lo tienen. El dueño lo cambia en la ficha con «Que la vean todos los móviles». Puede escaparse un precio que la IA no leyó.
+- Las de tickets, solo el dueño y los de acceso completo. Los originales del modo compra no se suben.
+- Los archivos van en el espacio privado `hogar-fotos`. Solo llega a ellos la función `hogar`, que comprueba la llave y el acceso en cada foto. «Solo nevera» no recibe ni el identificador de una foto privada.
+- Una foto se identifica por la huella SHA-256 de su contenido (`photo_id`, `photo_ids`): al llegar se comprueba, y la misma no se guarda dos veces.
+- En el servidor se borran con la casa, o a la semana de no usarlas nadie. Tope: 300 MB por casa y 1 MB por foto.
 
 ## 4. Sincronizar
 **En pantalla es inmediato:** el cambio se ve al tocar, sin esperar a internet; el envío va por detrás.
@@ -86,7 +96,7 @@ La hora que se enseña es la del móvil; el orden, el del servidor, por si un re
 - RLS activado y sin políticas: la clave pública de la app no lee ni escribe las tablas; solo la función del servidor.
 - La casa y el acceso salen siempre de la llave del móvil, nunca de lo que diga la petición.
 - Llave de 256 bits al azar. Códigos sin letras que se confundan, un solo uso, 24 h y con límite de intentos.
-- Al servidor se suben nombres de personas, productos y gastos; a cada móvil baja solo lo de su acceso. No se suben fotos.
+- Al servidor se suben nombres de personas, productos y gastos; a cada móvil baja solo lo de su acceso. De las fotos, solo las de productos y tickets.
 - «Borrar la casa de la nube» elimina todas sus filas. Quien la creó conserva sus datos; los demás vuelven a lo que tenían. Pide confirmación.
 - Límites de tamaño por envío y de peticiones por móvil.
 
@@ -111,4 +121,4 @@ La hora que se enseña es la del móvil; el orden, el del servidor, por si un re
 7. Copia de los datos reales, crear la casa de verdad en el Xiaomi y unir el segundo móvil.
 
 ## 9. Para más adelante
-Avisos en el móvil, fotos compartidas, recetas compartidas.
+Avisos en el móvil, recetas compartidas.

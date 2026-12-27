@@ -1,7 +1,19 @@
 // Lógica de la función `hogar`, sin red ni base para poder probarla: la casa en varios móviles.
 // Todo lo que se decide sobre datos y accesos está en la base (hogar_api).
 
+import { decodeBase64, encodeBase64 } from "jsr:@std/encoding@1/base64";
+
 export type Rpc = (nombre: string, parametros: Record<string, unknown>) => Promise<unknown>;
+
+/** Donde están los archivos de las fotos: un espacio privado al que solo llega esta función. */
+export interface Almacen {
+  subir(ruta: string, foto: Uint8Array): Promise<void>;
+  bajar(ruta: string): Promise<Uint8Array>;
+  borrar(rutas: string[]): Promise<void>;
+}
+
+/** Las fotos llegan ya reducidas por la app. */
+export const MAX_FOTO = 1024 * 1024;
 
 /** Lo que cabe en un envío: subir la primera vez una casa entera ocupa menos de 1 MB. */
 export const MAX_CUERPO = 4 * 1024 * 1024;
@@ -21,10 +33,14 @@ const ESTADO: Record<string, number> = {
   persona_desconocida: 404,
   limite: 429,
   entrada_invalida: 400,
+  foto_desconocida: 404,
+  lleno: 507,
 };
 
-export async function huella(texto: string): Promise<string> {
-  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+export const huella = (texto: string) => huellaDe(new TextEncoder().encode(texto));
+
+export async function huellaDe(bytes: Uint8Array): Promise<string> {
+  const h = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -56,7 +72,32 @@ const error = (codigo: string) => json({ error: codigo }, ESTADO[codigo] ?? 500)
 
 const texto = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
-export async function manejar(req: Request, rpc: Rpc): Promise<Response> {
+function deBase64(t: unknown): Uint8Array | null {
+  if (typeof t !== "string" || t.length > MAX_FOTO * 4 / 3 + 4) return null;
+  try {
+    return decodeBase64(t);
+  } catch {
+    return null;
+  }
+}
+
+const esJpeg = (b: Uint8Array) => b.length > 100 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+
+/** Borra los archivos que ya no usa nadie. Si falla, se reintenta en otra petición. */
+async function limpiar(rpc: Rpc, almacen: Almacen) {
+  try {
+    for (let i = 0; i < 10; i++) {
+      const { rutas } = await rpc("hogar_fotos_api", { p_accion: "basura", p_huella: "", p: {} }) as { rutas: string[] };
+      if (rutas.length === 0) return;
+      await almacen.borrar(rutas);
+      await rpc("hogar_fotos_api", { p_accion: "borradas", p_huella: "", p: { rutas } });
+    }
+  } catch (e) {
+    console.error(`[hogar] limpiar: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+export async function manejar(req: Request, rpc: Rpc, almacen: Almacen): Promise<Response> {
   if (req.method !== "POST") return json({ error: "metodo_no_permitido" }, 405);
   let r: Record<string, unknown>;
   try {
@@ -98,7 +139,31 @@ export async function manejar(req: Request, rpc: Rpc): Promise<Response> {
 
     const llave = texto(r.llave, 100);
     if (!llave) return error("fuera");
+    const fotos = async (que: string, p: Record<string, unknown>) =>
+      await rpc("hogar_fotos_api", { p_accion: que, p_huella: await huella(llave), p }) as Record<string, unknown>;
     switch (accion) {
+      case "foto_subir": {
+        const foto = deBase64(r.foto);
+        if (!foto || foto.length > MAX_FOTO || !esJpeg(foto)) return error("entrada_invalida");
+        // El nombre lo pone el servidor: es la huella de lo que ha llegado.
+        const datos = { id: await huellaDe(foto), bytes: foto.length };
+        const permiso = await fotos("permiso", datos);
+        if (permiso.error) return responder(permiso);
+        if (!permiso.existe) {
+          await almacen.subir(permiso.ruta as string, foto);
+          const s = await fotos("lista", { ...datos, ruta: permiso.ruta });
+          if (s.error) return responder(s);
+        }
+        await limpiar(rpc, almacen);
+        return json({ id: datos.id });
+      }
+      case "foto_ver": {
+        const id = texto(r.id, 64);
+        if (!/^[0-9a-f]{64}$/.test(id)) return error("entrada_invalida");
+        const s = await fotos("ver", { id });
+        if (s.error) return responder(s);
+        return json({ foto: encodeBase64(await almacen.bajar(s.ruta as string)) });
+      }
       case "sincronizar": {
         const ops = Array.isArray(r.ops) ? r.ops : [];
         const desde = Number(r.desde ?? 0);
@@ -122,9 +187,13 @@ export async function manejar(req: Request, rpc: Rpc): Promise<Response> {
         return responder(await api({ movil: texto(r.movil, 60), acceso: r.acceso }, llave));
       case "quitar":
         return responder(await api({ movil: texto(r.movil, 60) }, llave));
+      case "borrar": {
+        const s = await api({}, llave);
+        if (!s.error) await limpiar(rpc, almacen);
+        return responder(s);
+      }
       case "moviles":
       case "salir":
-      case "borrar":
         return responder(await api({}, llave));
       default:
         return error("entrada_invalida");

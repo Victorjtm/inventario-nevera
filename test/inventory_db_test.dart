@@ -35,7 +35,7 @@ void main() {
   test('crea las tablas de la especificación', () async {
     expect(
       await db.tablas(),
-      ['aliases', 'inventory', 'local_state', 'movements', 'outbox', 'prices', 'purchase_photos', 'purchases', 'recipes', 'scans', 'shopping', 'ticket_extras', 'ticket_links', 'tickets', 'users'],
+      ['aliases', 'inventory', 'local_state', 'movements', 'outbox', 'photo_files', 'prices', 'purchase_photos', 'purchases', 'recipes', 'scans', 'shopping', 'ticket_extras', 'ticket_links', 'tickets', 'users'],
     );
   });
 

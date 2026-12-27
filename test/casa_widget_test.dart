@@ -14,6 +14,8 @@ import 'package:inventario_nevera/src/services/hogar_service.dart';
 import 'package:inventario_nevera/src/services/recipe_client.dart';
 import 'package:inventario_nevera/src/services/ticket_client.dart';
 import 'package:inventario_nevera/src/services/vision_client.dart';
+import 'package:inventario_nevera/src/services/product_photo_store.dart';
+import 'package:inventario_nevera/src/ui/edit_product_sheet.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -142,6 +144,42 @@ void main() {
     await t.tap(find.text('Se acabó'));
     await hasta(t, find.text('Arroz: se ha acabado'));
     await cerrar(t);
+  });
+
+  testWidgets('la ficha: el dueño decide si la foto la ve todo el mundo', (t) async {
+    t.view.physicalSize = const Size(1080, 3000);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+    final item = InventoryItem.fromRow({..._item('Pan').toRow(), 'photo': '1.jpg', 'photo_private': 1});
+    Object? resultado;
+    Future<void> abrir({required bool decide}) async {
+      await t.pumpWidget(MaterialApp(
+        key: UniqueKey(),
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () async => resultado = await showModalBottomSheet<Object?>(
+              context: c,
+              isScrollControlled: true,
+              builder: (_) => EditProductSheet(item: item, fotos: const ProductPhotoStore('no-existe'), decideFoto: decide),
+            ),
+            child: const Text('abrir'),
+          ),
+        ),
+      ));
+      await t.tap(find.text('abrir'));
+      await t.pumpAndSettle();
+    }
+
+    await abrir(decide: false);
+    expect(find.text('Que la vean todos los móviles'), findsNothing);
+    await abrir(decide: true);
+    await t.tap(find.text('Que la vean todos los móviles'));
+    await t.pump();
+    await t.ensureVisible(find.text('Guardar'));
+    await t.tap(find.text('Guardar'));
+    await t.pumpAndSettle();
+    expect((resultado! as InventoryItem).photoPrivate, isFalse);
+    expect((resultado! as InventoryItem).photo, '1.jpg');
   });
 
   testWidgets('primera vez con código: uno malo avisa; el bueno entra', (t) async {

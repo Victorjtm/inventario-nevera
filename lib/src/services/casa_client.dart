@@ -17,6 +17,7 @@ class CasaException implements Exception {
         'limite' => 'Demasiados intentos hoy. Prueba mañana.',
         'sin_permiso' => 'Solo puede hacerlo quien creó la casa.',
         'fuera' => 'Este móvil ya no está en la casa.',
+        'lleno' => 'No caben más fotos en la casa.',
         _ => 'No se ha podido hacer. Reintenta.',
       };
 
@@ -51,7 +52,8 @@ class CasaClient {
             },
             body: jsonEncode({...datos, 'accion': accion}),
           )
-          .timeout(timeout);
+          // Una foto tarda más con mala cobertura.
+          .timeout(accion.startsWith('foto') ? timeout * 3 : timeout);
     } catch (_) {
       throw const CasaException('red');
     }

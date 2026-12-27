@@ -96,6 +96,13 @@ App Flutter (Android e iOS) para hacer de 1 a 6 fotos de la nevera, despensa o c
 - App de prueba, con otro id y sus propios datos: `flutter build apk --android-project-arg prueba=true …` («Mi nevera prueba»).
 - El motor de Flutter vive lo que el proceso (`MainActivity.provideFlutterEngine`): con uno nuevo al volver tras «atrás», sqflite se quedaba esperando una transacción a medias y la app salía en blanco. No quitarlo.
 
+### Fotos de la casa
+- Migración `20261226200000_hogar_fotos.sql` aplicada (espacio privado `hogar-fotos`) y función `hogar` desplegada el 2026-12-26; comprobado en el servidor real con una casa inventada. Probado por el usuario en el Xiaomi y el Oppo con «Mi nevera prueba» el 2026-12-27. App real del Xiaomi actualizada ese día. Falta crear la casa real.
+- `FotosCasa` sube y baja en segundo plano después de cada sincronización. Los originales del modo compra no se suben.
+- SQLite v11: `inventory.photo_id`, `inventory.photo_private`, `tickets.photo_ids` (la foto que tiene la casa, por su huella) y `photo_files` (qué foto de la casa es cada archivo local). `photo` y `photos` siguen siendo nombres locales y no viajan.
+- `photo_private` nace a 1 y solo pasa a 0 si la IA leyó la foto sin encontrar precio, o si lo decide el dueño en la ficha. Lo filtran `hogar_sincronizar` y `hogar_fotos_api`, no la app.
+- Los campos de foto viajan aparte de la ficha (disparador `sync_*_F`): así corregir un nombre no borra una foto que aún no ha llegado. Para quitarla, `updateInventoryManual(quitarFoto: true)`.
+
 ### Copia de seguridad
 - `CopiaService` y `copia_screen` (inicio → «Copia de seguridad»; no en móviles invitados). ZIP con `copia.json` (manifiesto con tamaños y ajustes `cocina_*`), `inventario.db` y las fotos (`tickets`, `compras`, `productos`). Sin la llave de la casa ni `device_id`. Una carpeta de fotos nueva hay que añadirla a `_fotos`.
 - La copia se lee de vuelta antes de darla por buena. Recuperar: se comprueba en `restaurando/`, se confirma con `LISTO` y el cambio lo hace `alAbrir` con la base cerrada; lo anterior se aparta en `copias/recuperar-…` y un corte a medias se termina al abrir. No se puede con la casa en marcha.

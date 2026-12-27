@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app_services.dart';
+import '../models/casa.dart';
 import '../models/hogar.dart';
 import '../models/inventory_item.dart';
 import '../models/shopping_list_item.dart';
@@ -149,7 +150,12 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
     final resultado = await showModalBottomSheet<Object?>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => EditProductSheet(item: it, compras: compras, fotos: _fotos),
+      builder: (_) => EditProductSheet(
+        item: it,
+        compras: compras,
+        fotos: _fotos,
+        decideFoto: widget.services.casa?.sesion?.acceso == Acceso.dueno,
+      ),
     );
     if (resultado == null) return;
     if (resultado == eliminarProducto) {
@@ -157,8 +163,12 @@ class _PantryScreenState extends State<PantryScreen> with SingleTickerProviderSt
       await _fotos?.borrar(it.photo);
       _mensaje('${it.displayName} eliminado de la nevera');
     } else if (resultado is InventoryItem) {
-      await widget.services.db.updateInventoryManual(resultado);
-      if (resultado.photo == null) await _fotos?.borrar(it.photo);
+      final quitarFoto = it.photo != null && resultado.photo == null;
+      await widget.services.db.updateInventoryManual(resultado, quitarFoto: quitarFoto);
+      if (resultado.photoPrivate != it.photoPrivate) {
+        await widget.services.db.setPhotoPrivate(it.id, resultado.photoPrivate);
+      }
+      if (quitarFoto) await _fotos?.borrar(it.photo);
       _mensaje('${resultado.displayName} actualizado');
     }
     await _cargar();

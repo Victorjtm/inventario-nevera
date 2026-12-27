@@ -1,16 +1,17 @@
 import { assert, assertEquals, assertNotEquals } from "jsr:@std/assert@1";
 import { abrirBase } from "./base_prueba.ts";
-import { codigoAlAzar, manejar, normalizarCodigo } from "./hogar.ts";
+import { codigoAlAzar, huellaDe, manejar, normalizarCodigo } from "./hogar.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
-const { db, rpc } = await abrirBase();
+const { db, rpc, almacen, archivos } = await abrirBase();
 let ip = 0;
 
 async function pedir(cuerpo: J, estado = 200, desde = `10.0.0.${++ip}`): Promise<J> {
   const r = await manejar(
     new Request("http://x", { method: "POST", body: JSON.stringify(cuerpo), headers: { "x-forwarded-for": desde } }),
     rpc,
+    almacen,
   );
   const j = await r.json();
   assertEquals(r.status, estado, JSON.stringify(j));
@@ -352,4 +353,111 @@ Deno.test("entradas raras y demasiados intentos", async () => {
   await pedir({ accion: "unirse", codigo: codigoAlAzar(8) }, 429, "9.9.9.9");
   assertEquals(normalizarCodigo(" k7mp-4xrt "), "K7MP4XRT");
   assertNotEquals(codigoAlAzar(8), codigoAlAzar(8));
+});
+
+/** Un JPEG de mentira con contenido propio. */
+const jpeg = (texto: string, largo = 300) => {
+  const b = new Uint8Array(largo);
+  b.set([0xff, 0xd8, 0xff, 0xe0]);
+  b.set(new TextEncoder().encode(texto), 10);
+  return b;
+};
+const b64 = (b: Uint8Array) => btoa(Array.from(b, (x) => String.fromCharCode(x)).join(""));
+const subir = async (m: Movil, foto: Uint8Array, estado = 200) =>
+  (await pedir({ accion: "foto_subir", llave: m.llave, foto: b64(foto) }, estado)).id as string;
+const ver = async (m: Movil, id: string, estado = 200) =>
+  (await pedir({ accion: "foto_ver", llave: m.llave, id }, estado)).foto as string;
+
+Deno.test("fotos: las de productos, todos; las privadas y las de tickets, solo con acceso completo", async () => {
+  const { ana, unir } = await casa();
+  const luis = await unir("luis", "nevera");
+  const marta = await unir("marta", "completo");
+  const [publica, privada, sinDecir, ticket] = [jpeg("publica"), jpeg("PRECIO"), jpeg("no se sabe"), jpeg("ticket")];
+  const ids = [];
+  for (const f of [publica, privada, sinDecir, ticket]) ids.push(await subir(ana, f));
+  assertEquals(ids[0], await huellaDe(publica));
+  // Subida, pero aún sin producto que la use: no la ve nadie.
+  await ver(ana, ids[0], 404);
+  ana.op("inventory", "a", prod("a", 1, { photo_id: ids[0], photo_private: 0 }))
+    .op("inventory", "b", prod("b", 1, { photo_id: ids[1], photo_private: 1 }))
+    .op("inventory", "c", prod("c", 1, { photo_id: ids[2] }))
+    .op("tickets", "t", { id: "t", date: "2026-12-26", store: "X", total: 1, photo_ids: `${ids[3]}\n${ids[1]}` });
+  await ana.sync();
+  await luis.sync();
+  await marta.sync();
+  assertEquals(await ver(luis, ids[0]), b64(publica));
+  assertEquals(luis.filas.get("inventory/a").photo_id, ids[0]);
+  for (const id of ids.slice(1)) {
+    await ver(luis, id, 404);
+    assert(!luis.recibido.includes(id), "ni siquiera sabe que existe");
+    assert(await ver(marta, id));
+  }
+  assert(!luis.recibido.includes("photo_private") && !luis.recibido.includes("photo_ids"));
+
+  // Al hacerla privada deja de verla; al revés, le llega.
+  ana.op("inventory", "a", { photo_private: 1 }, "U").op("inventory", "b", { photo_private: 0 }, "U");
+  await ana.sync();
+  await luis.sync();
+  assertEquals([luis.filas.get("inventory/a").photo_id, luis.filas.get("inventory/b").photo_id], [null, ids[1]]);
+  await ver(luis, ids[0], 404);
+  await ver(luis, ids[1]);
+  // Gastar no pierde la foto, y quitarla tampoco la deja a la vista.
+  luis.mov("g1", "gastado", "b", { units_before: 1, units_after: 0 });
+  await luis.sync();
+  assertEquals(luis.filas.get("inventory/b").photo_id, ids[1]);
+  ana.op("inventory", "b", { photo_id: null }, "U");
+  await ana.sync();
+  await ver(luis, ids[1], 404);
+});
+
+Deno.test("fotos: quién sube, qué se acepta y nada de otra casa", async () => {
+  const { ana, unir } = await casa();
+  const luis = await unir("luis", "nevera");
+  await subir(luis, jpeg("x"), 403);
+  await subir(new Movil("no-existe", "dueno"), jpeg("x"), 401);
+  await subir(ana, new TextEncoder().encode("<html>".repeat(50)), 400);
+  await subir(ana, jpeg("grande", 1024 * 1024 + 1), 400);
+  await pedir({ accion: "foto_subir", llave: ana.llave, foto: "%%%" }, 400);
+  await ver(ana, "../../otra", 400);
+
+  const foto = jpeg("de ana");
+  const id = await subir(ana, foto);
+  ana.op("inventory", "leche", { photo_id: id, photo_private: 0 }, "U");
+  await ana.sync();
+  const otra = (await casa()).ana;
+  otra.op("inventory", "leche", { photo_id: id, photo_private: 0 }, "U");
+  await otra.sync();
+  await ver(otra, id, 404);
+});
+
+Deno.test("fotos: la misma no se guarda dos veces y no quedan archivos sueltos", async () => {
+  const { ana } = await casa();
+  const antes = archivos.size;
+  const foto = jpeg("repetida");
+  const ids = await Promise.all([subir(ana, foto), subir(ana, foto)]);
+  assertEquals(ids[0], ids[1]);
+  await subir(ana, foto);
+  await subir(ana, jpeg("otra"));
+  assertEquals(archivos.size, antes + 2);
+
+  // Sin usar: a la semana se borra; la usada se queda.
+  ana.op("inventory", "leche", { photo_id: ids[0], photo_private: 0 }, "U");
+  await ana.sync();
+  await db.query("update hogar_fotos set creada = now() - interval '8 days'");
+  await subir(ana, jpeg("tercera"));
+  assertEquals(archivos.size, antes + 2);
+  await ver(ana, ids[0]);
+
+  // Al borrar la casa no queda ninguna.
+  await pedir({ accion: "borrar", llave: ana.llave });
+  assertEquals(archivos.size, antes);
+  assertEquals((await db.query("select 1 from hogar_fotos_basura where cuando <= now()")).rows.length, 0);
+});
+
+Deno.test("fotos: hay un tope por casa", async () => {
+  const { ana } = await casa();
+  const id = await subir(ana, jpeg("una"));
+  await db.query("update hogar_fotos set bytes = 300 * 1024 * 1024 where id = $1", [id]);
+  await subir(ana, jpeg("no cabe"), 507);
+  assertEquals(await subir(ana, jpeg("una")), id);
 });

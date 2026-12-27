@@ -15,6 +15,7 @@ import 'src/services/casa_client.dart';
 import 'src/services/casa_service.dart';
 import 'src/services/compra_foto_store.dart';
 import 'src/services/copia_service.dart';
+import 'src/services/fotos_casa.dart';
 import 'src/services/product_photo_client.dart';
 import 'src/services/product_photo_service.dart';
 import 'src/services/product_photo_store.dart';
@@ -170,24 +171,27 @@ Future<AppServices> abrirServicios(
       if (sesion.acceso == Acceso.nevera && await d.exists()) await d.delete(recursive: true);
     }
   }
-  final copia = unido ? null : CopiaService(base);
+  // Quien recuperó su casa en este móvil también puede llevarse una copia.
+  final copia = unido && sesion.acceso != Acceso.dueno ? null : CopiaService(carpetaDatos);
   await copia?.alAbrir(ahora: DateTime.now());
   final db = await InventoryDb.open(path: p.join(carpetaDatos, 'inventario.db'));
   await db.sync.preparar(sesion);
   final deviceId = await _deviceId();
   final compras = CompraFotoStore(p.join(carpetaDatos, 'compras'));
+  final fotosTickets = TicketPhotoStore(p.join(carpetaDatos, 'tickets'));
+  final fotosProductos = ProductPhotoStore(p.join(carpetaDatos, 'productos'));
   return AppServices(
     db: db,
     copia: copia,
     vision: VisionClient(baseUrl: kApiBase, anonKey: kAnonKey, deviceId: deviceId),
     recipes: RecipeClient(baseUrl: kApiBase, anonKey: kAnonKey, deviceId: deviceId),
     tickets: TicketClient(baseUrl: kApiBase, anonKey: kAnonKey, deviceId: deviceId),
-    ticketPhotos: TicketPhotoStore(p.join(carpetaDatos, 'tickets')),
+    ticketPhotos: fotosTickets,
     compras: compras,
     productPhotos: ProductPhotoService(
       db: db,
       compras: compras,
-      fotos: ProductPhotoStore(p.join(carpetaDatos, 'productos')),
+      fotos: fotosProductos,
       client: ProductPhotoClient(baseUrl: kApiBase, anonKey: kAnonKey, deviceId: deviceId),
     ),
     casa: CasaService(
@@ -195,6 +199,7 @@ Future<AppServices> abrirServicios(
       db: db,
       sesion: sesion,
       reiniciar: reiniciar,
+      fotos: FotosCasa(db: db, productos: fotosProductos, tickets: fotosTickets),
       nombreMovil: Platform.isIOS ? 'iPhone' : 'Android',
     ),
   );

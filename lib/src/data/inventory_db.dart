@@ -22,7 +22,7 @@ class InventoryDb {
 
   final Database _db;
 
-  static const int schemaVersion = 10;
+  static const int schemaVersion = 11;
 
   /// Abre (o crea) la base. En tests se pasa una [factory] en memoria.
   static Future<InventoryDb> open({
@@ -87,8 +87,9 @@ class InventoryDb {
             }
             await _crearTablasHogar(db);
           }
-          // v10: cola de lo que falta por enviar a la casa.
-          if (antigua < 10) {
+          // v10: cola de lo que falta por enviar a la casa. v11: fotos compartidas.
+          if (antigua < 11) {
+            await _columnasFotosCasa(db);
             await SyncDb.crear(db);
           }
         },
@@ -239,6 +240,8 @@ class InventoryDb {
 
   /// Guarda la cabecera de un ticket (crea o reemplaza por id).
   Future<void> saveTicket(SavedTicket ticket) async {
+    // Las fotos se acaban de guardar: hay que volver a subirlas.
+    await sync.olvidarFoto('tickets/${ticket.id}');
     await _db.insert(
       'tickets',
       {...ticket.toRow(), 'user_id': ticket.userId ?? await _usuario(_db)},
@@ -506,13 +509,55 @@ class InventoryDb {
     });
   }
 
+  /// v11: qué foto de la casa tiene cada producto y ticket, y cuáles no puede ver todo el mundo.
+  static Future<void> _columnasFotosCasa(Database db) async {
+    for (final (tabla, columna, tipo) in [
+      ('inventory', 'photo_id', 'TEXT'),
+      ('inventory', 'photo_private', 'INTEGER NOT NULL DEFAULT 1'),
+      ('tickets', 'photo_ids', 'TEXT'),
+    ]) {
+      final columnas = await db.rawQuery('PRAGMA table_info($tabla)');
+      if (columnas.isNotEmpty && !columnas.any((c) => c['name'] == columna)) {
+        await db.execute('ALTER TABLE $tabla ADD COLUMN $columna $tipo');
+      }
+    }
+    // Solo se dan por públicas las fotos que la IA leyó sin encontrar ningún precio.
+    final conPrecio = <Object?, bool>{};
+    for (final f in await db.query('purchase_photos', where: 'product_id IS NOT NULL')) {
+      conPrecio[f['product_id']] = (conPrecio[f['product_id']] ?? false) || _puedeTenerPrecio(f['reading_json']);
+    }
+    for (final MapEntry(key: id, value: precio) in conPrecio.entries) {
+      if (!precio) await db.update('inventory', {'photo_private': 0}, where: 'id = ?', whereArgs: [id]);
+    }
+  }
+
+  /// Sin lectura, o leída cuando aún no se buscaba el precio, no se sabe: puede tenerlo.
+  static bool _puedeTenerPrecio(Object? lectura) {
+    if (lectura is! String) return true;
+    try {
+      final m = jsonDecode(lectura);
+      return m is! Map || !m.containsKey('precio') || m['precio'] != null;
+    } on FormatException {
+      return true;
+    }
+  }
+
+  /// Decide si la foto de un producto la ven también los móviles «Solo nevera».
+  Future<void> setPhotoPrivate(String productId, bool privada) async {
+    await _db.update('inventory', {'photo_private': privada ? 1 : 0}, where: 'id = ?', whereArgs: [productId]);
+  }
+
   /// Guarda una edición hecha a mano. Marca el producto como editado para que
   /// los escaneos posteriores no sobrescriban sus datos.
-  Future<void> updateInventoryManual(InventoryItem item) async {
+  ///
+  /// La foto solo cambia con [quitarFoto]: mientras se editaba ha podido llegar otra de la casa.
+  Future<void> updateInventoryManual(InventoryItem item, {bool quitarFoto = false}) async {
     await _db.transaction((txn) async {
       final antes = await _producto(txn, 'id', item.id);
       if (antes == null) return;
-      await txn.update('inventory', {...item.toRow(), 'manual_edit': 1}, where: 'id = ?', whereArgs: [item.id]);
+      final datos = {...item.toRow(), 'manual_edit': 1}..remove('photo');
+      if (quitarFoto) datos.addAll({'photo': null, 'photo_id': null});
+      await txn.update('inventory', datos, where: 'id = ?', whereArgs: [item.id]);
       if (item.quantity == antes.quantity && item.stock == antes.stock) return;
       await _apuntar(
         txn,
@@ -638,6 +683,8 @@ class InventoryDb {
         manual_edit INTEGER NOT NULL DEFAULT 0,
         format TEXT,
         photo TEXT,
+        photo_id TEXT,
+        photo_private INTEGER NOT NULL DEFAULT 1,
         stock TEXT NOT NULL,
         is_staple INTEGER NOT NULL DEFAULT 0,
         min_stock TEXT NOT NULL DEFAULT 'bajo',
@@ -996,8 +1043,19 @@ class InventoryDb {
     int units = 0,
   }) async {
     await _db.transaction((txn) async {
+      final leida = await txn.query(
+        'purchase_photos',
+        columns: ['reading_json'],
+        where: 'purchase_id = ? AND file = ?',
+        whereArgs: [purchaseId, file],
+      );
+      final privada = leida.isEmpty || _puedeTenerPrecio(leida.first['reading_json']);
       await txn.rawUpdate(
-        "UPDATE inventory SET photo = ?, format = COALESCE(?, format), updated_at = ?, "
+        // La de antes sigue en la casa hasta que se suba esta, salvo que fuera privada y la
+        // nueva no: se quedaría con su permiso.
+        "UPDATE inventory SET photo = ?, photo_private = ${privada ? 1 : 0}, "
+        "photo_id = CASE WHEN photo_private <> 0 AND ${privada ? 1 : 0} = 0 THEN NULL ELSE photo_id END, "
+        "format = COALESCE(?, format), updated_at = ?, "
         "brand = CASE WHEN manual_edit = 0 AND COALESCE(brand, '') = '' THEN ? ELSE brand END "
         'WHERE id = ?',
         [photo, format, ahoraIso, brand, productId],
@@ -1045,6 +1103,7 @@ class InventoryDb {
         line_count INTEGER NOT NULL DEFAULT 0,
         mode TEXT NOT NULL DEFAULT 'anterior',
         photos TEXT NOT NULL DEFAULT '',
+        photo_ids TEXT,
         user_id TEXT,
         created_at TEXT NOT NULL
       )

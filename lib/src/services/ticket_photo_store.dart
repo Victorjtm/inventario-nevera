@@ -4,7 +4,8 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 /// Fotos de los tickets guardados, en el móvil: `<carpeta>/<id del ticket>/1.jpg, 2.jpg…`.
-/// Son las mismas que se enviaron a leer (1600 px, JPEG, sin EXIF). No se suben a ningún sitio.
+/// Son las mismas que se enviaron a leer (1600 px, JPEG, sin EXIF). Con la casa en marcha,
+/// `FotosCasa` las comparte con los móviles de acceso completo.
 class TicketPhotoStore {
   const TicketPhotoStore(this.carpeta);
 

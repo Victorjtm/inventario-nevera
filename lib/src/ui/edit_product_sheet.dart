@@ -14,7 +14,7 @@ const eliminarProducto = #eliminar;
 
 /// Hoja para editar un producto a mano. Al guardar devuelve el producto editado.
 class EditProductSheet extends StatefulWidget {
-  const EditProductSheet({super.key, required this.item, this.compras = const [], this.fotos});
+  const EditProductSheet({super.key, required this.item, this.compras = const [], this.fotos, this.decideFoto = false});
 
   final InventoryItem item;
 
@@ -22,6 +22,9 @@ class EditProductSheet extends StatefulWidget {
   final List<Purchase> compras;
 
   final ProductPhotoStore? fotos;
+
+  /// Con la casa en marcha, quien la creó decide si la foto la ve todo el mundo.
+  final bool decideFoto;
 
   @override
   State<EditProductSheet> createState() => _EditProductSheetState();
@@ -37,6 +40,7 @@ class _EditProductSheetState extends State<EditProductSheet> {
   late final TextEditingController _formato =
       TextEditingController(text: widget.item.format ?? '');
   late bool _conFoto = widget.item.photo != null;
+  late bool _fotoPrivada = widget.item.photoPrivate;
   late int? _cantidad = widget.item.quantity;
   late String? _unidad = widget.item.unit;
   late String _stock = widget.item.stock;
@@ -83,6 +87,7 @@ class _EditProductSheetState extends State<EditProductSheet> {
       format: formato,
       clearFormat: formato.isEmpty,
       clearPhoto: !_conFoto,
+      photoPrivate: _fotoPrivada,
     );
     Navigator.of(context).pop(editado);
   }
@@ -139,6 +144,14 @@ class _EditProductSheetState extends State<EditProductSheet> {
                       ),
                     ),
                   ],
+                ),
+              if (_conFoto && widget.fotos != null && widget.decideFoto)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Que la vean todos los móviles'),
+                  subtitle: const Text('Desactívalo si en la foto sale algún precio.'),
+                  value: !_fotoPrivada,
+                  onChanged: (v) => setState(() => _fotoPrivada = !v),
                 ),
               TextField(
                 controller: _nombre,

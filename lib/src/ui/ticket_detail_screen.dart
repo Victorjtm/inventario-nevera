@@ -27,8 +27,21 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
   late SavedTicket _t = widget.ticket;
 
   @override
+  void dispose() {
+    widget.services.casa?.cambios.removeListener(_alRecibir);
+    super.dispose();
+  }
+
+  /// Han podido llegar sus fotos.
+  Future<void> _alRecibir() async {
+    final ticket = await widget.services.db.findTicket(_t.id);
+    if (mounted && ticket != null) setState(() => _t = ticket);
+  }
+
+  @override
   void initState() {
     super.initState();
+    widget.services.casa?.cambios.addListener(_alRecibir);
     widget.services.db.listTicketPurchases(_t.id).then((l) {
       if (mounted) setState(() => _lineas = l);
     });
@@ -135,7 +148,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
           if (_t.photos.isEmpty && widget.services.casa?.sesion != null)
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Text('Si este ticket tiene fotos, están en el móvil que lo leyó.'),
+              child: Text('Si este ticket tiene fotos, saldrán aquí cuando lleguen.'),
             ),
           if (_t.photos.isNotEmpty && almacen != null) ...[
             const SizedBox(height: 12),

@@ -202,7 +202,13 @@ class _NeveraScreenState extends State<NeveraScreen> {
         children: [
           Row(
             children: [
-              ProductPhoto(item: p, almacen: widget.services.productPhotos?.fotos),
+              GestureDetector(
+                onTap: switch ((widget.services.productPhotos?.fotos, p.photo)) {
+                  (final fotos?, final foto?) => () => verFoto(context, fotos.file(foto)),
+                  _ => null,
+                },
+                child: ProductPhoto(item: p, almacen: widget.services.productPhotos?.fotos, lado: 64),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

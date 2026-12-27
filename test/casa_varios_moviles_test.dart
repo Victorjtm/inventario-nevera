@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -13,7 +14,12 @@ import 'package:inventario_nevera/src/models/casa.dart';
 import 'package:inventario_nevera/src/models/inventory_item.dart';
 import 'package:inventario_nevera/src/models/ticket.dart';
 import 'package:inventario_nevera/src/services/casa_client.dart';
+import 'package:image/image.dart' as img;
+import 'package:inventario_nevera/src/models/product_reading.dart';
 import 'package:inventario_nevera/src/services/casa_service.dart';
+import 'package:inventario_nevera/src/services/fotos_casa.dart';
+import 'package:inventario_nevera/src/services/product_photo_store.dart';
+import 'package:inventario_nevera/src/services/ticket_photo_store.dart';
 import 'package:inventario_nevera/src/services/hogar_service.dart';
 import 'package:inventario_nevera/src/services/shopping_list_service.dart';
 import 'package:inventario_nevera/src/services/ticket_service.dart';
@@ -51,6 +57,12 @@ var _n = 0;
 final _abiertas = <InventoryDb>[];
 final _servicios = <CasaService>[];
 
+Uint8List _jpeg(int color) {
+  final i = img.Image(width: 60, height: 40);
+  img.fill(i, color: img.ColorRgb8(color, 255 - color, color ~/ 2));
+  return img.encodeJpg(i);
+}
+
 /// Un móvil entero: su base, su sesión y su servicio, que se reabren como en la app.
 class _Movil {
   _Movil(this.url);
@@ -59,6 +71,8 @@ class _Movil {
   final almacen = _Memoria();
   late InventoryDb db;
   late CasaService casa;
+  late ProductPhotoStore productos;
+  late TicketPhotoStore tickets;
   final avisos = <String>[];
 
   /// La base de siempre de este móvil; la de la casa a la que se une es otra.
@@ -70,7 +84,19 @@ class _Movil {
     db = s != null && !s.propia ? (_casaDb ??= await _base()) : propia!;
     if (s == null) _casaDb = null;
     await db.sync.preparar(s);
+    // Como en la app: la carpeta de la casa no se mezcla con la propia.
+    final fotos = '${_carpeta.path}/fotos${identical(db, propia) ? '' : '-casa'}-${identityHashCode(this)}';
+    if (s == null) {
+      final d = Directory('${_carpeta.path}/fotos-casa-${identityHashCode(this)}');
+      if (d.existsSync()) d.deleteSync(recursive: true);
+    }
+    productos = ProductPhotoStore('$fotos/productos');
+    tickets = TicketPhotoStore('$fotos/tickets');
+    if (s?.acceso == Acceso.nevera && Directory(tickets.carpeta).existsSync()) {
+      Directory(tickets.carpeta).deleteSync(recursive: true);
+    }
     casa = CasaService(
+      fotos: FotosCasa(db: db, productos: productos, tickets: tickets),
       client: CasaClient(baseUrl: url, anonKey: 'k', client: red),
       db: db,
       almacen: almacen,
@@ -95,6 +121,30 @@ class _Movil {
 
   HogarService get hogar => HogarService(db);
   Future<bool> sync() => casa.sincronizar();
+
+  /// Datos y fotos, hasta que no queda nada por pasar.
+  Future<void> syncFotos() async {
+    for (var i = 0; i < 3; i++) {
+      expect(await sync(), isTrue);
+      await casa.fotosListas;
+    }
+  }
+
+  Future<File?> fotoDe(String key) async {
+    final f = (await db.findInventoryByKey(key))?.photo;
+    return f == null ? null : productos.file(f);
+  }
+
+  /// Pone una foto a un producto como lo hace la app. [precio]: lo que leyó la IA en ella.
+  Future<Uint8List> ponFoto(String key, int color, {double? precio, bool leida = true}) async {
+    final jpg = _jpeg(color);
+    final p = (await db.findInventoryByKey(key))!;
+    final nombre = await productos.guardarBytes(jpg, now: DateTime.now());
+    if (leida) await db.savePhotoReading('c', '$color.jpg', ProductReading(nombre: key, precio: precio));
+    await db.attachPhoto(productId: p.id, photo: nombre, purchaseId: 'c', file: '$color.jpg', ahoraIso: '2026-12-26T10:00:00Z');
+    await productos.borrar(p.photo);
+    return jpg;
+  }
   Future<(int?, String)?> p(String key) async {
     final x = await db.findInventoryByKey(key);
     return x == null ? null : (x.quantity, x.stock);
@@ -120,7 +170,7 @@ Future<void> _comprar(_Movil m) async {
 
 /// Todo lo compartido de una base, para comparar dos móviles.
 Future<Map<String, Object?>> _todo(_Movil m) async => {
-      'nevera': [for (final i in await m.db.listInventory()) ({...i.toRow()}..remove('photo')..remove('last_scan_id'))]
+      'nevera': [for (final i in await m.db.listInventory()) ({...i.toRow()}..remove('photo')..remove('last_scan_id')..['privada'] = i.photoPrivate)]
         ..sort((a, b) => '${a['id']}'.compareTo('${b['id']}')),
       'lista': [for (final i in await m.db.listShopping()) '${i.toRow()}']..sort(),
       'historial': [for (final i in await m.db.listMovements(limit: 9999)) i.toRow()],
@@ -387,6 +437,160 @@ void main() {
     final volcado = (await http.get(Uri.parse('$url/volcado'))).body;
     expect(volcado, contains('leche'));
     expect(volcado, isNot(contains('mia.jpg')));
+  });
+
+  test('fotos: llegan a cada móvil solo las que puede ver', () async {
+    await ana.db.insertInventoryItem(_item('pan'));
+    await ana.db.insertInventoryItem(_item('queso'));
+    await ana.ponFoto('leche', 10);
+    await ana.ponFoto('pan', 80, precio: 1.25);
+    await ana.ponFoto('queso', 150, leida: false);
+    final s = TicketService(ana.db);
+    final r = TicketService.revisar(_ticket, const [], inventario: await ana.db.listInventory());
+    await s.guardar(
+      lineas: r, comercio: _ticket.comercio, fecha: _ticket.fecha, now: _ahora,
+      almacenFotos: ana.tickets, fotos: [_jpeg(200), _jpeg(201)]);
+    await ana.syncFotos();
+    expect(ana.casa.fotosPendientes, 0);
+    final luis = await entra('Luis', Acceso.nevera);
+    final marta = await entra('Marta', Acceso.completo);
+    await luis.syncFotos();
+    await marta.syncFotos();
+
+    expect(await (await luis.fotoDe('leche'))!.exists(), isTrue);
+    expect(img.decodeJpg(await (await luis.fotoDe('leche'))!.readAsBytes())!.width, 60);
+    expect((await luis.fotoDe('pan'), await luis.fotoDe('queso')), (null, null), reason: 'con precio, o sin saberlo');
+    expect(Directory(luis.tickets.carpeta).existsSync(), isFalse);
+    for (final k in ['leche', 'pan', 'queso']) {
+      expect(await (await marta.fotoDe(k))!.exists(), isTrue, reason: k);
+    }
+    final t = (await marta.db.listTickets()).single;
+    expect(t.photos, hasLength(2));
+    expect(await marta.tickets.file(t.id, t.photos.last).readAsBytes(), _jpeg(201), reason: 'sin volver a comprimir');
+    expect(Directory(luis.productos.carpeta).listSync(), hasLength(1));
+
+    // Ana decide: la del queso sí, la de la leche ya no.
+    await ana.db.setPhotoPrivate('inv-queso', false);
+    await ana.db.setPhotoPrivate('inv-leche', true);
+    await ana.syncFotos();
+    await luis.syncFotos();
+    expect(await (await luis.fotoDe('queso'))!.exists(), isTrue);
+    expect(await luis.fotoDe('leche'), isNull);
+    expect(Directory(luis.productos.carpeta).listSync(), hasLength(1), reason: 'se borra también el archivo');
+    expect(await (await ana.fotoDe('leche'))!.exists(), isTrue);
+    // Gastar en los demás móviles no toca las fotos de nadie.
+    await luis.hogar.gastar('queso', now: _ahora);
+    await luis.syncFotos();
+    await ana.syncFotos();
+    expect(await (await ana.fotoDe('queso'))!.exists(), isTrue);
+    expect((await ana.p('queso'))!.$1, 4);
+  });
+
+  test('fotos: al perder el acceso completo se quitan las privadas y las de tickets; al volver, llegan', () async {
+    await ana.db.insertInventoryItem(_item('pan'));
+    await ana.ponFoto('leche', 60);
+    await ana.ponFoto('pan', 70, precio: 2);
+    final r = TicketService.revisar(_ticket, const [], inventario: await ana.db.listInventory());
+    await TicketService(ana.db).guardar(
+        lineas: r, comercio: 'X', fecha: _ticket.fecha, now: _ahora, almacenFotos: ana.tickets, fotos: [_jpeg(71)]);
+    await ana.syncFotos();
+    final luis = await entra('Luis', Acceso.completo);
+    await luis.syncFotos();
+    expect(Directory(luis.productos.carpeta).listSync(), hasLength(2));
+    expect(Directory(luis.tickets.carpeta).listSync(), hasLength(1));
+
+    final suyo = (await ana.casa.moviles()).firstWhere((m) => !m.este);
+    for (final (acceso, productos, tickets) in [(Acceso.nevera, 1, 0), (Acceso.completo, 2, 1)]) {
+      await ana.casa.cambiarAcceso(suyo, acceso);
+      await luis.sync();
+      await luis.syncFotos();
+      expect(Directory(luis.productos.carpeta).listSync(), hasLength(productos), reason: '$acceso');
+      final d = Directory(luis.tickets.carpeta);
+      expect(d.existsSync() ? d.listSync().length : 0, tickets, reason: '$acceso');
+    }
+    await ana.syncFotos();
+    expect(await (await ana.fotoDe('pan'))!.exists(), isTrue);
+  });
+
+  test('fotos: corregir un producto antes de recibir su foto no la borra', () async {
+    final marta = await entra('Marta', Acceso.completo);
+    final original = await ana.ponFoto('leche', 30);
+    marta.red.cortada = true;
+    final suya = (await marta.db.findInventoryByKey('leche'))!;
+    await marta.db.updateInventoryManual(suya.copyWith(displayName: 'Leche fresca'));
+    await ana.syncFotos();
+    marta.red.cortada = false;
+    await marta.syncFotos();
+    await ana.syncFotos();
+    expect(await (await ana.fotoDe('leche'))!.readAsBytes(), original);
+    expect((await ana.db.findInventoryByKey('leche'))!.displayName, 'Leche fresca');
+    expect(await (await marta.fotoDe('leche'))!.exists(), isTrue);
+
+    // Cambiarla y quitarla a propósito sí llega.
+    await marta.ponFoto('leche', 90);
+    await marta.syncFotos();
+    await ana.syncFotos();
+    final nueva = await (await ana.fotoDe('leche'))!.readAsBytes();
+    expect(nueva, isNot(original));
+    expect(Directory(ana.productos.carpeta).listSync(), hasLength(1));
+    final conFoto = (await ana.db.findInventoryByKey('leche'))!;
+    await ana.db.updateInventoryManual(conFoto.copyWith(clearPhoto: true), quitarFoto: true);
+    await ana.syncFotos();
+    await marta.syncFotos();
+    expect(await marta.fotoDe('leche'), isNull);
+  });
+
+  test('fotos: sin conexión no se pierde nada y sigue por donde iba', () async {
+    await ana.ponFoto('leche', 40);
+    await ana.sync();
+    ana.red.cortada = true;
+    await ana.casa.fotosListas;
+    expect(await (await ana.fotoDe('leche'))!.exists(), isTrue);
+    ana.red.cortada = false;
+    ana.casa.parar();
+    await ana.abrir();
+    await ana.syncFotos();
+    final luis = await entra('Luis', Acceso.nevera);
+    await luis.syncFotos();
+    expect(await (await luis.fotoDe('leche'))!.exists(), isTrue);
+  });
+
+  test('fotos: recuperar la casa las trae, borrar el producto las quita y otra casa las vuelve a subir', () async {
+    await ana.ponFoto('leche', 50);
+    await _comprar(ana);
+    final t = (await ana.db.listTickets()).single;
+    await ana.tickets.save(t.id, [_jpeg(51)]);
+    await ana.db.saveTicket(SavedTicket(
+      id: t.id, date: t.date, store: t.store, total: t.total, lineCount: t.lineCount, mode: t.mode, photos: const ['1.jpg'], createdAt: t.createdAt));
+    await ana.syncFotos();
+    final nuevo = _Movil(url);
+    await nuevo.abrir();
+    await nuevo.casa.recuperar(ana.almacen.s!.recuperacion!);
+    await nuevo.syncFotos();
+    expect(await (await nuevo.fotoDe('leche'))!.exists(), isTrue);
+    expect(await nuevo.tickets.file(t.id, '1.jpg').readAsBytes(), _jpeg(51));
+
+    final marta = _Movil(url);
+    await marta.abrir();
+    await marta.casa.unirse(await nuevo.casa.invitar(persona: ids['Marta']!, acceso: Acceso.completo));
+    await marta.syncFotos();
+    await nuevo.db.deleteInventory('inv-leche');
+    await nuevo.db.deleteTicket(t.id);
+    await nuevo.syncFotos();
+    await marta.syncFotos();
+    expect(Directory(marta.productos.carpeta).listSync(), isEmpty);
+    expect(marta.tickets.file(t.id, '1.jpg').existsSync(), isFalse);
+
+    // El móvil de antes sigue con lo suyo, y en una casa nueva sube otra vez sus fotos.
+    expect(await ana.sync(), isFalse);
+    await pumpEventQueue();
+    expect(await (await ana.fotoDe('leche'))!.exists(), isTrue);
+    await ana.casa.crear(persona: ids['Ana']!);
+    await ana.syncFotos();
+    final luis = await entra('Luis', Acceso.nevera);
+    await luis.syncFotos();
+    expect(await (await luis.fotoDe('leche'))!.exists(), isTrue);
+    expect(await (await ana.fotoDe('leche'))!.exists(), isTrue);
   });
 
   test('sin casa no se apunta nada para enviar', () async {

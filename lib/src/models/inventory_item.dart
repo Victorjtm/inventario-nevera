@@ -21,6 +21,7 @@ class InventoryItem {
     this.manualEdit = false,
     this.format,
     this.photo,
+    this.photoPrivate = true,
   });
 
   final String id;
@@ -49,6 +50,9 @@ class InventoryItem {
   /// Nombre de su foto en `ProductPhotoStore`.
   final String? photo;
 
+  /// No la ven los móviles «Solo nevera»: puede salir un precio. Se cambia con `setPhotoPrivate`.
+  final bool photoPrivate;
+
   InventoryItem copyWith({
     String? displayName,
     String? category,
@@ -68,6 +72,7 @@ class InventoryItem {
     String? format,
     bool clearFormat = false,
     bool clearPhoto = false,
+    bool? photoPrivate,
   }) =>
       InventoryItem(
         id: id,
@@ -90,6 +95,7 @@ class InventoryItem {
         manualEdit: manualEdit ?? this.manualEdit,
         format: clearFormat ? null : (format ?? this.format),
         photo: clearPhoto ? null : photo,
+        photoPrivate: photoPrivate ?? this.photoPrivate,
       );
 
   Map<String, Object?> toRow() => {
@@ -136,5 +142,6 @@ class InventoryItem {
         manualEdit: (row['manual_edit'] as int? ?? 0) == 1,
         format: row['format'] as String?,
         photo: row['photo'] as String?,
+        photoPrivate: row['photo_private'] != 0,
       );
 }

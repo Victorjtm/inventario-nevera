@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/inventory_db.dart';
 import '../models/casa.dart';
 import 'casa_client.dart';
+import 'fotos_casa.dart';
 
 /// Dónde se guarda a qué casa está unido este móvil. No entra en las copias de seguridad.
 class CasaAlmacen {
@@ -43,12 +44,16 @@ class CasaService extends ChangeNotifier {
     this._sesion,
     this.almacen = const CasaAlmacen(),
     this.nombreMovil = '',
+    this.fotos,
   });
 
   final CasaClient client;
   final CasaAlmacen almacen;
   final InventoryDb db;
   final String nombreMovil;
+
+  /// null en tests: sin fotos.
+  final FotosCasa? fotos;
 
   /// Vuelve a abrir la app con los datos que tocan: al entrar, salir o cambiar el acceso.
   final Future<void> Function({String? aviso}) reiniciar;
@@ -62,6 +67,11 @@ class CasaService extends ChangeNotifier {
   int _pendientes = 0;
   int get pendientes => _pendientes;
 
+  int _fotosPendientes = 0;
+
+  /// Fotos que faltan por subir o por llegar.
+  int get fotosPendientes => _fotosPendientes;
+
   /// Cambia cuando llega algo de otro móvil: las pantallas vuelven a leer.
   final ValueNotifier<int> cambios = ValueNotifier(0);
 
@@ -72,6 +82,12 @@ class CasaService extends ChangeNotifier {
   DateTime _siguiente = DateTime(0);
   Future<bool>? _enCurso;
   bool _cerrado = false;
+
+  Future<void>? _conFotos;
+  DateTime _fotosDesde = DateTime(0);
+
+  /// Termina cuando no quedan fotos en marcha.
+  Future<void> get fotosListas => _conFotos ?? Future.value();
 
   // ------------------------------------------------------------------ Entrar y salir
 
@@ -218,6 +234,7 @@ class CasaService extends ChangeNotifier {
         final acceso = Acceso.de(r['acceso']);
         if (acceso == s.acceso) {
           if (filas > 0) cambios.value++;
+          _llevarFotos(acceso);
         } else {
           _sesion = s.conAcceso(acceso);
           await almacen.guardar(_sesion);
@@ -242,6 +259,34 @@ class CasaService extends ChangeNotifier {
       _poner(CasaEstado.error);
       return false;
     }
+  }
+
+  /// Las fotos van por detrás: ni retrasan los datos ni hacen que fallen.
+  void _llevarFotos(Acceso acceso) {
+    final fotos = this.fotos;
+    if (fotos == null || _conFotos != null || DateTime.now().isBefore(_fotosDesde)) return;
+    bool seguir() => !_cerrado && _sesion?.acceso == acceso;
+    _conFotos = () async {
+      try {
+        await fotos.sincronizar(
+          _llamar,
+          sube: acceso != Acceso.nevera,
+          seguir: seguir,
+          avanza: (quedan, nuevas) {
+            if (_cerrado) return;
+            if (nuevas) cambios.value++;
+            if (quedan == _fotosPendientes) return;
+            _fotosPendientes = quedan;
+            notifyListeners();
+          },
+        );
+      } catch (_) {
+        // Sin conexión o cerrándose: se sigue dentro de un rato por donde iba.
+        _fotosDesde = DateTime.now().add(const Duration(seconds: 30));
+      } finally {
+        _conFotos = null;
+      }
+    }();
   }
 
   void _poner(CasaEstado e) {

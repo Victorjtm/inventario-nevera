@@ -36,6 +36,14 @@ class EstadoCasa extends StatelessWidget {
               ),
             CasaEstado.error => (Icons.sync_problem, 'No se ha podido enviar. Se reintenta solo.'),
             CasaEstado.enviando => (Icons.sync, 'Enviando…'),
+            CasaEstado.alDia when casa.fotos?.lleno ?? false => (
+                Icons.photo_library,
+                'Al día, pero no caben más fotos en la casa. Las nuevas siguen en este móvil.',
+              ),
+            CasaEstado.alDia when casa.fotosPendientes > 0 => (
+                Icons.photo_library,
+                'Al día. Fotos por pasar: ${casa.fotosPendientes}',
+              ),
             CasaEstado.alDia => (Icons.cloud_done, 'Al día con la casa'),
           };
           if (soloProblemas && (casa.estado == CasaEstado.alDia || casa.estado == CasaEstado.enviando)) {
@@ -337,8 +345,8 @@ class _CasaScreenState extends State<CasaScreen> {
 
   List<Widget> _sinCasa() => [
         const Text(
-          'Los demás verán los productos y dirán qué han gastado desde su móvil. '
-          'Los precios, los gastos y los tickets solo los verá quien tú autorices.',
+          'Los demás verán los productos y sus fotos, y dirán qué han gastado desde su móvil. '
+          'Los precios, los gastos, los tickets y las fotos con precio solo los verá quien tú autorices.',
         ),
         const SizedBox(height: 24),
         FilledButton(onPressed: _ocupado ? null : _crear, child: const Text('Crear la casa')),
@@ -418,7 +426,7 @@ class _CasaScreenState extends State<CasaScreen> {
                   if (await _confirmar(
                     '¿Borrar la casa?',
                     'Se borra de internet y los demás móviles dejan de verla. No se puede deshacer.\n\n'
-                        '${_casa.sesion!.propia ? 'Este móvil conserva sus datos.' : 'Este móvil también dejará de verla.'}',
+                        '${_casa.sesion!.propia ? 'Este móvil conserva sus datos y sus fotos.' : 'En este móvil también se borran los productos, los tickets y las fotos. Guarda antes una copia de seguridad.'}',
                     'Borrar',
                   )) {
                     await _hacer(_casa.borrar);
